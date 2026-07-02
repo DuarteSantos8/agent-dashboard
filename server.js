@@ -170,9 +170,13 @@ const sanitizeName = n => path.basename(String(n || ''))
 app.get('/api/files', (req, res) => {
   try {
     const dir = resolveSafe(req.query.path);
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).map(d => {
-      const st = fs.statSync(path.join(dir, d.name));
-      return { name: d.name, dir: d.isDirectory(), size: st.size, mtime: st.mtimeMs };
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).flatMap(d => {
+      try {
+        const st = fs.statSync(path.join(dir, d.name));
+        return [{ name: d.name, dir: st.isDirectory(), size: st.size, mtime: st.mtimeMs }];
+      } catch { // kaputter Symlink o.ä. — Eintrag zeigen statt die ganze Liste kippen zu lassen
+        return [{ name: d.name, dir: false, size: 0, mtime: 0 }];
+      }
     }).sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, 'de'));
     res.json({ path: path.relative(UPLOAD_DIR, dir), root: UPLOAD_DIR, entries });
   } catch (e) { res.status(400).json({ error: e.message }); }
@@ -204,9 +208,14 @@ app.post('/api/files/rename', (req, res) => {
 });
 
 // Datei herunterladen (nur Dateien — Ordner haben keinen sinnvollen Stream).
+// realpath-Check: ein Symlink im Upload-Ordner darf nicht nach draussen zeigen.
 app.get('/api/files/download', (req, res) => {
   try {
     const target = resolveSafe(req.query.path);
+    const real = fs.realpathSync(target);
+    const rootReal = fs.realpathSync(UPLOAD_DIR);
+    if (real !== rootReal && !real.startsWith(rootReal + path.sep))
+      return res.status(400).json({ error: 'Pfad ausserhalb ' + UPLOAD_DIR });
     if (fs.statSync(target).isDirectory()) return res.status(400).json({ error: 'Ordner nicht herunterladbar' });
     res.download(target);
   } catch (e) { res.status(400).json({ error: e.message }); }
@@ -224,17 +233,31 @@ app.delete('/api/files', (req, res) => {
 
 // Datei-Upload: roher Body wird nach /root/uploads[/<dir>] gestreamt, Antwort enthält den
 // Server-Pfad — den tippt das Frontend in die Ziel-Session (für Claude & Co.).
+// Grössenlimit gegen Disk-Füllen (express.json-Limit greift hier nicht: octet-stream).
+const MAX_UPLOAD = Number(process.env.MAX_UPLOAD_BYTES) || 2 * 1024 ** 3; // 2 GB
 app.post('/api/upload', (req, res) => {
   try {
     const dir = resolveSafe(req.query.dir);
+    const declared = Number(req.headers['content-length']);
+    if (declared > MAX_UPLOAD) return res.status(413).json({ error: `Datei zu gross (Limit ${MAX_UPLOAD} Bytes)` });
     const base = sanitizeName(req.query.name) || 'upload.bin';
     const ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
     let target = path.join(dir, base);
     for (let i = 1; fs.existsSync(target); i++) target = path.join(dir, `${stem}-${i}${ext}`);
     const out = fs.createWriteStream(target, { flags: 'wx' });
+    let received = 0;
+    req.on('data', c => { // auch chunked/gelogenes Content-Length hart begrenzen
+      received += c.length;
+      if (received > MAX_UPLOAD && !req.destroyed) {
+        out.destroy();
+        fs.unlink(target, () => {});
+        if (!res.headersSent) res.status(413).json({ error: `Datei zu gross (Limit ${MAX_UPLOAD} Bytes)` });
+        req.destroy();
+      }
+    });
     req.pipe(out);
-    out.on('finish', () => res.json({ path: target, size: out.bytesWritten }));
-    out.on('error', e => { res.status(500).json({ error: e.message }); fs.unlink(target, () => {}); });
+    out.on('finish', () => { if (!res.headersSent) res.json({ path: target, size: out.bytesWritten }); });
+    out.on('error', e => { if (!res.headersSent) res.status(500).json({ error: e.message }); fs.unlink(target, () => {}); });
     req.on('aborted', () => { out.destroy(); fs.unlink(target, () => {}); });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });

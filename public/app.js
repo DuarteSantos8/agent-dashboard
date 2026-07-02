@@ -47,16 +47,24 @@ function clampWindow(el) {
   el.style.top = Math.max(0, Math.min(el.offsetTop, dh - el.offsetHeight)) + 'px';
 }
 // Änderungen debounced zum Server schieben; localStorage als Cache mitschreiben.
-let metaDirty = false; // lokale Änderung unterwegs → eingehende Server-Stände nicht drüberbügeln
+let metaDirty = false;  // lokale Änderung unterwegs → eingehende Server-Stände nicht drüberbügeln
 let metaTimer = null;
+let metaPushSeq = 0;    // nur der jeweils neueste Edit darf dirty zurücksetzen / erneut versuchen
 function pushMeta() {
   metaDirty = true;
   localStorage.setItem(META_KEY, JSON.stringify(agentMeta));
   localStorage.setItem(FOLD_KEY, JSON.stringify(folders));
+  const seq = ++metaPushSeq;
   clearTimeout(metaTimer);
-  metaTimer = setTimeout(async () => {
-    try { await api.metaPut({ agents: agentMeta, folders }); metaDirty = false; }
-    catch { flash('✗ Sync der Farben/Ordner fehlgeschlagen', 'err'); }
+  metaTimer = setTimeout(async function attempt() {
+    try {
+      await api.metaPut({ agents: agentMeta, folders });
+      if (seq === metaPushSeq) metaDirty = false; // kein neuerer Edit inzwischen
+    } catch {
+      if (seq !== metaPushSeq) return; // ein neuerer Edit übernimmt den Sync
+      flash('✗ Sync der Farben/Ordner fehlgeschlagen — neuer Versuch folgt', 'err');
+      metaTimer = setTimeout(attempt, 5000);
+    }
   }, 400);
 }
 
@@ -67,10 +75,21 @@ async function loadServerMeta() {
   const hasServer = Object.keys(m.agents || {}).length || (m.folders || []).length;
   const hasLocal = Object.keys(agentMeta).some(k => Object.keys(agentMeta[k]).length) || folders.length;
   if (!hasServer && hasLocal) { pushMeta(); return; } // Migration: alten Browser-Stand hochladen
-  agentMeta = m.agents || {};
-  folders = m.folders || [];
+  const incoming = { agents: m.agents || {}, folders: m.folders || [] };
+  // Unverändert? Dann Objekt-Identität behalten — offene Menüs/Listener zeigen sonst auf Waisen.
+  if (JSON.stringify(incoming) === JSON.stringify({ agents: agentMeta, folders })) return;
+  agentMeta = incoming.agents;
+  folders = incoming.folders;
 }
 const metaOf = name => agentMeta[name] || (agentMeta[name] = {});
+// Meta einer beendeten/ersetzten Session lokal vergessen — sonst erbt der nächste
+// „agent-N" mit derselben Nummer Alias/Farbe des toten Agents (und ein späterer
+// pushMeta würde die vom Server bereits gelöschten Einträge wiederbeleben).
+function forgetMeta(name) {
+  if (!agentMeta[name]) return;
+  delete agentMeta[name];
+  localStorage.setItem(META_KEY, JSON.stringify(agentMeta));
+}
 const newFolderId = () => 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const CHIP_COLORS = ['#39ff6e', '#ffb347', '#4db5ff', '#ff6ec7', '#ff4d4d', '#b388ff', '#fff27a', '#7dffa0'];
@@ -129,6 +148,20 @@ const mix = (a, b, t) => {
   return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join('');
 };
 
+// Zu dunkle Akzentfarben machen die ganze UI unlesbar (alles wird aus --accent abgeleitet)
+// → sanft auf eine Mindest-Helligkeit anheben statt sie zu verbieten.
+function safeAccent(hex) {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex || '')) return DEFAULT_SETTINGS.accent;
+  const [r, g, b] = hex2rgb(hex);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const MIN = 60;
+  if (lum >= MIN) return hex;
+  if (!lum) return '#3c3c3c';
+  const k = MIN / lum;
+  return '#' + [r, g, b].map(v => Math.min(255, Math.round(v * k)).toString(16).padStart(2, '0')).join('');
+}
+settings.accent = safeAccent(settings.accent); // auch alte gespeicherte Werte reparieren
+
 function xtermTheme() {
   const ac = settings.accent;
   const [r, g, b] = hex2rgb(ac);
@@ -152,7 +185,7 @@ function applySettings() {
       theme: xtermTheme(),
     });
     w.fit.fit(); // Zellmasse ändern sich mit der Schrift
-    if (w.ws.readyState === 1) w.ws.send(JSON.stringify({ t: 'r', c: w.term.cols, r: w.term.rows }));
+    w.sendResize();
   }
   localStorage.setItem(SET_KEY, JSON.stringify(settings));
 }
@@ -200,9 +233,16 @@ function openWindow(name) {
   fit.fit();
 
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?session=${name}&cols=${term.cols}&rows=${term.rows}`);
+  // tmux malt nach Attach/Resize den ganzen Screen neu — das ist keine „neue Ausgabe".
+  let quietUntil = Date.now() + 1500;
+  const sendResize = () => {
+    quietUntil = Date.now() + 600;
+    if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows }));
+  };
   ws.onmessage = e => {
     term.write(e.data);
-    if (focusedName !== name || document.hidden) markUnread(name); // Aktivitäts-Punkt am Chip
+    if ((focusedName !== name || document.hidden) && Date.now() > quietUntil)
+      markUnread(name); // Aktivitäts-Punkt am Chip
   };
   ws.onclose = ev => onDisconnect(name, ev);
   term.onData(d => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'i', d })); });
@@ -221,7 +261,7 @@ function openWindow(name) {
   // Resize: CSS-resize am .win / Maximieren / Browser-Resize → Observer → fit → tmux
   const ro = new ResizeObserver(() => {
     fit.fit();
-    if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows }));
+    sendResize();
     saveWinGeo(name, el);
   });
   ro.observe(el);
@@ -281,10 +321,11 @@ function openWindow(name) {
   });
   el.querySelector('.kill').addEventListener('click', e => {
     e.stopPropagation();
-    if (confirm(`${name} wirklich BEENDEN? Der Agent wird gekillt.`)) api.kill(name).then(refresh);
+    if (confirm(`${name} wirklich BEENDEN? Der Agent wird gekillt.`))
+      api.kill(name).then(() => { forgetMeta(name); refresh(); });
   });
 
-  windows.set(name, { el, term, fit, ws, ro });
+  windows.set(name, { el, term, fit, ws, ro, sendResize });
   focusWindow(name);
   term.focus();
   refresh();
@@ -327,9 +368,9 @@ async function onDisconnect(name, ev) {
   w.el.appendChild(ov);
 }
 
-function makeDraggable(el, handle, name) {
-  handle.addEventListener('mousedown', e => {
-    if (e.target.closest('.win-btn') || el.classList.contains('maximized')) return;
+function makeDraggable(el, handle, name) { // Pointer-Events: funktioniert mit Maus UND Finger (Tablet)
+  handle.addEventListener('pointerdown', e => {
+    if (e.target.closest('.win-btn') || el.classList.contains('maximized') || isPhone()) return;
     const sx = e.clientX - el.offsetLeft, sy = e.clientY - el.offsetTop;
     const move = ev => { // beim Ziehen im Desktop bleiben (Titelleiste immer erreichbar)
       const maxL = Math.max(0, desktop.clientWidth - el.offsetWidth);
@@ -338,11 +379,15 @@ function makeDraggable(el, handle, name) {
       el.style.top = Math.min(Math.max(0, ev.clientY - sy), maxT) + 'px';
     };
     const up = () => {
-      removeEventListener('mousemove', move); removeEventListener('mouseup', up);
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
       saveWinGeo(name, el);
     };
-    addEventListener('mousemove', move);
-    addEventListener('mouseup', up);
+    try { handle.setPointerCapture(e.pointerId); } catch { /* z.B. Pointer schon weg */ }
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
   });
 }
 
@@ -350,6 +395,7 @@ function toggleMaximize(name) {
   const w = windows.get(name);
   if (!w || isPhone()) return; // am Handy ist ohnehin alles Vollbild
   w.el.classList.toggle('maximized');
+  clampWindow(w.el); // beim Wiederherstellen einfangen — die alte Position kann off-screen liegen
   saveWinGeo(name, w.el); // der ResizeObserver fittet das Terminal gleich nach
   focusWindow(name);
 }
@@ -426,7 +472,7 @@ function makeChip(s) {
   chip.addEventListener('click', e => {
     if (e.target.classList.contains('chip-kill')) {
       if (confirm(`${s.name} wirklich BEENDEN? Der Agent wird gekillt.`))
-        api.kill(s.name).then(() => { closeWindow(s.name); refresh(); });
+        api.kill(s.name).then(() => { forgetMeta(s.name); closeWindow(s.name); refresh(); });
     } else if (e.target.classList.contains('chip-menu')) {
       openChipMenu(s.name, e.target);
     } else openWindow(s.name);
@@ -482,6 +528,8 @@ let metaPoll = 0;
 async function refresh() {
   let sessions = [];
   try { sessions = await api.list(); } catch { return; }
+  // Meta toter Sessions lokal vergessen — sonst würde der nächste pushMeta sie wiederbeleben.
+  for (const k in agentMeta) if (!sessions.some(s => s.name === k)) delete agentMeta[k];
   if (++metaPoll % 3 === 0) await loadServerMeta(); // ~12s: Änderungen anderer Geräte übernehmen
   document.getElementById('session-count').textContent = sessions.length;
   renderTaskbar(sessions);
@@ -502,14 +550,22 @@ function createFolder(name) {
   folders.push(f); pushMeta();
   return f;
 }
+// Immer das LIVE-Objekt per id auflösen: loadServerMeta kann `folders` ausgetauscht haben,
+// während die Taskbar-Listener noch Closures auf die alten Objekte halten.
+const liveFolder = f => folders.find(x => x.id === f.id);
+
 function renameFolder(f) {
-  const nm = prompt('Ordner umbenennen:', f.name);
-  if (nm && nm.trim()) { f.name = nm.trim(); pushMeta(); refresh(); }
+  const cur = liveFolder(f);
+  if (!cur) return;
+  const nm = prompt('Ordner umbenennen:', cur.name);
+  if (nm && nm.trim()) { cur.name = nm.trim(); pushMeta(); refresh(); }
 }
 function deleteFolder(f) {
-  if (!confirm(`Ordner "${f.name}" löschen? Die Agents bleiben bestehen und werden wieder lose.`)) return;
-  folders = folders.filter(x => x.id !== f.id);
-  for (const k in agentMeta) if (agentMeta[k].folder === f.id) delete agentMeta[k].folder;
+  const cur = liveFolder(f);
+  if (!cur) return;
+  if (!confirm(`Ordner "${cur.name}" löschen? Die Agents bleiben bestehen und werden wieder lose.`)) return;
+  folders = folders.filter(x => x.id !== cur.id);
+  for (const k in agentMeta) if (agentMeta[k].folder === cur.id) delete agentMeta[k].folder;
   pushMeta(); refresh();
 }
 document.getElementById('btn-new-folder').addEventListener('click', () => {
@@ -527,6 +583,7 @@ let chipMenuTarget = null;
 function placeMenu(anchor) { // über dem Anker aufklappen (Taskbar ist unten)
   chipMenu.hidden = false;
   const r = anchor.getBoundingClientRect();
+  chipMenu.style.maxHeight = Math.max(120, r.top - 12) + 'px'; // nie über den oberen Rand hinaus
   chipMenu.style.left = Math.max(6, Math.min(r.left, innerWidth - chipMenu.offsetWidth - 6)) + 'px';
   chipMenu.style.bottom = (innerHeight - r.top + 6) + 'px';
 }
@@ -556,17 +613,20 @@ function closeChipMenu() { chipMenu.hidden = true; chipMenuTarget = null; }
 
 // Ordner-Menü (Farbe) — nutzt dasselbe Popup-Element im „Ordner-Modus"
 function openFolderMenu(f, anchor) {
+  const cur = liveFolder(f);
+  if (!cur) return;
   chipMenuTarget = null;
   chipMenu.innerHTML = `
-    <div class="cm-sec">ORDNER „${esc(f.name)}"</div>
+    <div class="cm-sec">ORDNER „${esc(cur.name)}"</div>
     <div class="cm-colors">
-      ${CHIP_COLORS.map(c => `<span class="cm-color${f.color === c ? ' sel' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}
-      <span class="cm-color cm-none${f.color ? '' : ' sel'}" data-c="" title="Standardfarbe">✕</span>
+      ${CHIP_COLORS.map(c => `<span class="cm-color${cur.color === c ? ' sel' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}
+      <span class="cm-color cm-none${cur.color ? '' : ' sel'}" data-c="" title="Standardfarbe">✕</span>
     </div>`;
   chipMenu.onclick = e => {
     const col = e.target.closest('.cm-color');
     if (!col) return;
-    if (col.dataset.c) f.color = col.dataset.c; else delete f.color;
+    const live = liveFolder(cur);
+    if (live) { if (col.dataset.c) live.color = col.dataset.c; else delete live.color; }
     chipMenu.onclick = null;
     pushMeta(); closeChipMenu(); refresh();
   };
@@ -669,7 +729,7 @@ document.getElementById('btn-files').addEventListener('click', () => openFileMan
 // ---------- Datei-Manager (alles unter /root/uploads) ----------
 const fileInput = document.getElementById('file-input');
 let fmPath = '';        // aktueller Pfad relativ zu /root/uploads
-let fmBusy = false;
+let fmSeq = 0;          // letzter Klick gewinnt — langsame Antworten dürfen nicht zurückspringen
 
 const fmModal = document.createElement('div');
 fmModal.id = 'fm-modal';
@@ -700,12 +760,11 @@ function fmFmtSize(n) {
 }
 
 async function fmReload() {
-  if (fmBusy) return;
-  fmBusy = true;
+  const seq = ++fmSeq;
   let data;
   try { data = await api.files(fmPath); } catch { data = { error: 'Netzwerkfehler' }; }
-  fmBusy = false;
-  if (data.error) { fmList.innerHTML = `<div class="fm-empty err">✗ ${data.error}</div>`; return; }
+  if (seq !== fmSeq) return; // eine neuere Navigation ist unterwegs — deren Ergebnis gewinnt
+  if (data.error) { fmList.innerHTML = `<div class="fm-empty err">✗ ${esc(data.error)}</div>`; return; }
   fmPath = data.path || '';
 
   // Breadcrumb: uploads / ordner / unterordner
@@ -866,6 +925,10 @@ function sendPaste() {
   const name = pasteTarget;
   const w = windows.get(name);
   const txt = pasteText.value;
+  if (txt && (!w || w.ws.readyState !== 1)) { // nicht still schlucken — Text bleibt im Dialog
+    flash('✗ Verbindung getrennt — Text nicht gesendet', 'err');
+    return;
+  }
   if (w && w.ws.readyState === 1 && txt) {
     w.term.paste(txt);                                                   // löst term.onData aus → geht über die WS
     if (pasteModal.querySelector('#paste-enter').checked)
@@ -991,6 +1054,7 @@ function smartCopy(name) {
 async function smartPaste(name) {
   const w = windows.get(name);
   if (!w) return;
+  if (w.ws.readyState !== 1) { flash('✗ Verbindung getrennt — erst [ RECONNECT ] klicken', 'err'); return; }
   try {
     if (navigator.clipboard && navigator.clipboard.read) { // Text und Bilder (https/localhost)
       const items = await navigator.clipboard.read();
@@ -1183,7 +1247,7 @@ function syncSettingsUI() {
 }
 
 setModal.querySelector('#set-accent').addEventListener('input', e => {
-  settings.accent = e.target.value; applySettings(); syncSettingsUI();
+  settings.accent = safeAccent(e.target.value); applySettings(); syncSettingsUI();
 });
 setModal.querySelector('#set-font').addEventListener('change', e => {
   settings.font = e.target.value; applySettings();
@@ -1211,11 +1275,11 @@ document.getElementById('btn-settings').addEventListener('click', () => {
 // ---------- Aktionen + Uhr ----------
 document.getElementById('btn-new-shell').addEventListener('click', async () => {
   const r = await api.create('shell');
-  if (r.name) openWindow(r.name); else alert(r.error || 'Fehler');
+  if (r.name) { forgetMeta(r.name); openWindow(r.name); } else alert(r.error || 'Fehler');
 });
 document.getElementById('btn-new-claude').addEventListener('click', async () => {
   const r = await api.create('claude');
-  if (r.name) openWindow(r.name); else alert(r.error || 'Fehler');
+  if (r.name) { forgetMeta(r.name); openWindow(r.name); } else alert(r.error || 'Fehler');
 });
 
 const tick = () => { document.getElementById('clock').textContent = new Date().toLocaleString('de-CH'); };

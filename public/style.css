@@ -96,7 +96,7 @@ body.no-glow * { text-shadow: none !important; }
   padding: 4px 8px;
   background: var(--head-grad);
   border-bottom: 1px solid var(--green-faint);
-  cursor: move; user-select: none;
+  cursor: move; user-select: none; touch-action: none; /* Pointer-Drag auch per Finger */
   font-size: 12px;
 }
 .win-title .led { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); }
@@ -109,8 +109,7 @@ body.no-glow * { text-shadow: none !important; }
   color: var(--green-dim); font-family: var(--font); font-size: 12px;
   padding: 1px 7px; cursor: pointer;
 }
-.win-btn:hover { color: var(--bg); }
-.win-btn.detach:hover { background: var(--green); }
+.win-btn:hover { background: var(--green); color: var(--bg); }
 .win-btn.kill:hover { background: var(--red); color: #fff; }
 
 .win-term { flex: 1; padding: 4px; overflow: hidden; }
@@ -208,6 +207,7 @@ body.no-glow * { text-shadow: none !important; }
   background: var(--panel); border: 1px solid var(--green);
   box-shadow: 0 0 24px rgba(0,0,0,0.9), 0 0 14px var(--green-faint);
   font-size: 12px;
+  overflow-y: auto; /* viele Ordner → scrollen statt über den Viewport hinauszuwachsen */
 }
 #chip-menu[hidden] { display: none; }
 .cm-sec { color: var(--green-dim); font-size: 10px; letter-spacing: 1px; margin: 6px 2px 4px; }
@@ -457,6 +457,9 @@ body.no-glow * { text-shadow: none !important; }
   .win-btn { padding: 4px 10px; font-size: 13px; } /* fingergrosse Treffer */
   .win-btn.max { display: none; }                /* Vollbild ist schon Standard */
 
+  #taskbar { gap: 8px; }
+  #taskbar-label { display: none; }              /* Platz sparen */
+  #btn-new-folder { white-space: nowrap; }
   .task-chip { padding: 6px 9px; }
   .task-chip .chip-menu, .task-chip .chip-kill { padding: 4px 7px; }
   #chip-menu { font-size: 14px; min-width: 200px; }
