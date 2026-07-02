@@ -14,10 +14,14 @@ per Drag & Drop hochladen und den Verlauf kopieren.
 ## Funktionen
 
 - **Persistente Terminals** — Shell- oder Claude-Agent-Sessions über tmux, laufen weiter, wenn du den Tab schliesst.
-- **Multi-Window-Desktop** — mehrere Terminals nebeneinander, in der Taskbar gruppierbar.
-- **Datei-Manager** — Ordner anlegen/löschen, Dateien hoch-/runterladen, Drag & Drop direkt aufs Terminal.
-- **Copy/Paste** — kompletten Scrollback als Text herauskopieren.
+- **Multi-Window-Desktop** — mehrere Terminals nebeneinander: verschieben (Maus & Touch), Grösse ändern, maximieren (▢ oder Doppelklick); Position/Grösse werden pro Agent gemerkt, beim Browser-Resize bleiben Fenster erreichbar.
+- **Copy & Paste, das funktioniert** — Shift+Maus markiert direkt im Terminal, COPY/Strg+Umsch+C kopiert die Auswahl (sonst den Verlauf), PASTE/Strg+Umsch+V fügt Text **und Bilder** aus der Zwischenablage ein (Bild → Upload + Pfad in die Session), Rechtsklick-Kontextmenü, optional Copy-on-Select.
+- **Einstellungen** — 6 Farbschemata + freie Akzentfarbe (die ganze UI folgt), Terminal-Schrift & -Grösse, Cursor-Form, CRT-Scanlines/Glow abschaltbar.
+- **Organisieren** — Agents umbenennen, einfärben und in farbige Taskbar-Ordner gruppieren; alles serverseitig geteilt, Handy und Desktop sehen dieselbe Ansicht. Chip-Hover zeigt eine Live-Vorschau, neue Ausgabe in Hintergrund-Fenstern markiert den Chip.
+- **Datei-Manager** — Ordner anlegen/umbenennen/löschen, Dateien hoch-/runterladen, Drag & Drop direkt aufs Terminal.
+- **Tastatur** — Strg+Umsch+1…9 wechselt Sessions, [ ? ] zeigt alle Shortcuts.
 - Keine Datenbank, keine Build-Schritte — ein Node-Prozess, ein paar statische Dateien.
+
 
 ## ⚠️ Sicherheit — bitte zuerst lesen
 
@@ -86,8 +90,10 @@ Alles über Umgebungsvariablen, Defaults in Klammern (siehe `.env.example`):
 |------------------|----------------|---------------------------------------------------------------------|
 | `PORT`           | `7700`         | TCP-Port des Webservers.                                            |
 | `UPLOAD_DIR`     | `/root/uploads`| Verzeichnis des Datei-Managers (wird angelegt).                    |
+| `DATA_DIR`       | `<repo>/data`  | Ablage der geteilten Meta-Daten (`meta.json`: Farben/Namen/Ordner). |
 | `TMUX_SOCKET`    | `agentconsole` | Name des tmux-Sockets (`tmux -L`).                                  |
 | `ALLOW_PREFIXES` | alle RFC-1918  | Kommaseparierte IP-Präfixe der Allowlist, z. B. `192.168.1.,10.8.0.`. localhost immer erlaubt. |
+| `MAX_UPLOAD_BYTES` | `2147483648` | Upload-Grössenlimit in Bytes (Default 2 GB).                        |
 
 ## Wie es funktioniert
 
