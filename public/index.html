@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AGENT CONSOLE // pve</title>
+<link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="crt"></div>
+
+<header id="topbar">
+  <pre id="logo">
+ ▄▀█ █▀▀ █▀▀ █▄░█ ▀█▀   █▀▀ █▀█ █▄░█ █▀ █▀█ █░░ █▀▀
+ █▀█ █▄█ ██▄ █░▀█ ░█░   █▄▄ █▄█ █░▀█ ▄█ █▄█ █▄▄ ██▄</pre>
+  <div id="topbar-info">
+    <span class="dim">HOST</span> <span id="host-name">—</span>
+    <span class="dim">│ SESSIONS</span> <span id="session-count">0</span>
+    <span class="dim">│</span> <span id="clock"></span>
+  </div>
+  <div id="topbar-buttons">
+    <button class="btn" id="btn-new-shell">[ + NEW SHELL ]</button>
+    <button class="btn btn-claude" id="btn-new-claude">[ + NEW CLAUDE AGENT ]</button>
+    <button class="btn" id="btn-files" title="Datei-Manager — /root/uploads durchsuchen, Ordner anlegen/löschen, Dateien hochladen/löschen (Drag&amp;Drop aufs Terminal-Fenster lädt weiter direkt hoch)">[ ▣ FILE MANAGER ]</button>
+    <input type="file" id="file-input" multiple hidden>
+  </div>
+</header>
+
+<main id="desktop"></main>
+
+<footer id="taskbar">
+  <span class="dim" id="taskbar-label">AGENTS:</span>
+  <button class="btn" id="btn-new-folder" title="Ordner anlegen — Agents in der Taskbar gruppieren (pro Browser gespeichert)">[ + ORDNER ]</button>
+  <div id="session-list"></div>
+</footer>
+
+<script src="/vendor/xterm/lib/xterm.js"></script>
+<script src="/vendor/addon-fit/lib/addon-fit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

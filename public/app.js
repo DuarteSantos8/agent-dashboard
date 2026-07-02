@@ -1,0 +1,683 @@
+/* agent-console Frontend — Fenster-Manager + xterm.js ↔ WebSocket ↔ tmux */
+'use strict';
+
+const desktop = document.getElementById('desktop');
+const sessionList = document.getElementById('session-list');
+const windows = new Map(); // name -> {el, term, fit, ws, ro}
+let zTop = 10;
+let cascade = 0;
+let focusedName = null;
+
+// ---------- Agent-Metadaten: Farbe + Ordner (rein clientseitig, pro Browser) ----------
+// tmux kennt nur "agent-N"; Farbe/Ordner sind reine Ansichts-Sache und liegen in localStorage.
+const META_KEY = 'ac_agent_meta'; // { "agent-1": { color, folder } }
+const FOLD_KEY = 'ac_folders';    // [{ id, name }]
+const loadJSON = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch { return def; } };
+let agentMeta = loadJSON(META_KEY, {});
+let folders = loadJSON(FOLD_KEY, []);
+const saveMeta = () => localStorage.setItem(META_KEY, JSON.stringify(agentMeta));
+const saveFolders = () => localStorage.setItem(FOLD_KEY, JSON.stringify(folders));
+const metaOf = name => agentMeta[name] || (agentMeta[name] = {});
+const newFolderId = () => 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const CHIP_COLORS = ['#39ff6e', '#ffb347', '#4db5ff', '#ff6ec7', '#ff4d4d', '#b388ff', '#fff27a', '#7dffa0'];
+
+// ---------- API ----------
+const api = {
+  list: () => fetch('/api/sessions').then(r => r.json()),
+  create: mode => fetch('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) }).then(r => r.json()),
+  kill: name => fetch('/api/sessions/' + name, { method: 'DELETE' }).then(r => r.json()),
+  capture: name => fetch('/api/sessions/' + name + '/capture').then(r => r.text()),
+  files: rel => fetch('/api/files?path=' + encodeURIComponent(rel || '')).then(r => r.json()),
+  mkdir: (rel, name) => fetch('/api/files/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel, name }) }).then(r => r.json()),
+  rm: rel => fetch('/api/files', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel }) }).then(r => r.json()),
+};
+
+// ---------- Fenster ----------
+const XTERM_THEME = {
+  background: '#030603', foreground: '#bdf5c8', cursor: '#39ff6e',
+  cursorAccent: '#030603', selectionBackground: 'rgba(57,255,110,0.3)',
+  green: '#39ff6e', brightGreen: '#7dffa0',
+};
+
+function openWindow(name) {
+  if (windows.has(name)) { focusWindow(name); return; }
+
+  const el = document.createElement('div');
+  el.className = 'win';
+  el.style.left = (30 + (cascade % 8) * 42) + 'px';
+  el.style.top = (20 + (cascade % 8) * 34) + 'px';
+  cascade++;
+  el.innerHTML = `
+    <div class="win-title">
+      <span class="led"></span>
+      <span class="t-name">C:\\PVE\\${name.toUpperCase()}</span>
+      <span class="t-cmd"></span>
+      <button class="win-btn copy" title="Terminal-Inhalt kopieren (Tastatur: Strg+Umsch+C) — markieren oder alles kopieren, auch am Handy">COPY</button>
+      <button class="win-btn paste" title="Text oder Bild einfügen (Tastatur: Strg+Umsch+V) — am Handy hier statt ins Terminal">PASTE</button>
+      <button class="win-btn kill" title="Session BEENDEN (Agent wird gekillt)">KILL</button>
+      <button class="win-btn detach" title="Fenster schliessen — Session läuft weiter">✕</button>
+    </div>
+    <div class="win-term"></div>`;
+  desktop.appendChild(el);
+
+  const term = new Terminal({
+    fontFamily: '"Cascadia Mono", Consolas, Menlo, monospace',
+    fontSize: 14, theme: XTERM_THEME, cursorBlink: true, scrollback: 0, // Scrollback macht tmux (Maus-Wheel)
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el.querySelector('.win-term'));
+  fit.fit();
+
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?session=${name}&cols=${term.cols}&rows=${term.rows}`);
+  ws.onmessage = e => term.write(e.data);
+  ws.onclose = ev => onDisconnect(name, ev);
+  term.onData(d => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'i', d })); });
+
+  // Terminal-Copy/Paste-Shortcuts. Strg+Umsch+C/V (nicht Strg+C — das bleibt SIGINT).
+  term.attachCustomKeyEventHandler(ev => {
+    if (ev.type !== 'keydown' || !ev.ctrlKey || !ev.shiftKey) return true;
+    const k = ev.key.toLowerCase();
+    if (k === 'c') { ev.preventDefault(); openCopy(name); return false; }
+    if (k === 'v') { ev.preventDefault(); openPaste(name); return false; }
+    return true;
+  });
+
+  // Resize: CSS-resize am .win → Observer → fit → tmux
+  const ro = new ResizeObserver(() => {
+    fit.fit();
+    if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows }));
+  });
+  ro.observe(el);
+
+  // Touch-Scrolling: Wischen → tmux-Maus-Wheel (copy-mode). xterm hat kein
+  // eigenes Scrollback (tmux nutzt den Alt-Screen), darum simulieren wir
+  // SGR-Wheel-Events, die tmux per "mouse on" wie ein echtes Terminal versteht.
+  const termEl = el.querySelector('.win-term');
+  let touchY = null, accum = 0;
+  const wheel = up => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'i', d: `\x1b[<${up ? 64 : 65};1;1M` })); };
+  termEl.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) return;
+    touchY = e.touches[0].clientY; accum = 0;
+  }, { passive: true });
+  termEl.addEventListener('touchmove', e => {
+    if (touchY === null || e.touches.length !== 1) return;
+    const y = e.touches[0].clientY, cell = (termEl.clientHeight / term.rows) || 18;
+    accum += y - touchY; touchY = y;                    // Finger runter = positiv
+    while (Math.abs(accum) >= cell) {                   // pro Zellenhöhe ein Wheel-Tick
+      const up = accum > 0; accum += up ? -cell : cell; // runter wischen = zurück (wheel up)
+      wheel(up);
+    }
+  }, { passive: true });
+  termEl.addEventListener('touchend', () => { touchY = null; }, { passive: true });
+
+  // Drag&Drop: Datei aufs Fenster → Upload nach /root/uploads, Pfad in die Session tippen
+  el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dropping'); });
+  el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) el.classList.remove('dropping'); });
+  el.addEventListener('drop', e => {
+    e.preventDefault();
+    el.classList.remove('dropping');
+    if (e.dataTransfer.files.length) uploadFiles([...e.dataTransfer.files], { sessionName: name });
+  });
+
+  // Fokus + Drag
+  el.addEventListener('mousedown', () => focusWindow(name));
+  makeDraggable(el, el.querySelector('.win-title'));
+  el.querySelector('.detach').addEventListener('click', e => { e.stopPropagation(); closeWindow(name); });
+  el.querySelector('.copy').addEventListener('click', e => { e.stopPropagation(); openCopy(name); });
+  el.querySelector('.paste').addEventListener('click', e => { e.stopPropagation(); openPaste(name); });
+  el.querySelector('.kill').addEventListener('click', e => {
+    e.stopPropagation();
+    if (confirm(`${name} wirklich BEENDEN? Der Agent wird gekillt.`)) api.kill(name).then(refresh);
+  });
+
+  windows.set(name, { el, term, fit, ws, ro });
+  focusWindow(name);
+  term.focus();
+  refresh();
+}
+
+function focusWindow(name) {
+  const w = windows.get(name);
+  if (!w) return;
+  document.querySelectorAll('.win').forEach(x => x.classList.remove('focused'));
+  w.el.classList.add('focused');
+  w.el.style.zIndex = ++zTop;
+  focusedName = name;
+}
+
+function closeWindow(name) { // nur Ansicht — tmux-Session läuft weiter
+  const w = windows.get(name);
+  if (!w) return;
+  w.ro.disconnect();
+  try { w.ws.close(); } catch {}
+  w.term.dispose();
+  w.el.remove();
+  windows.delete(name);
+  if (focusedName === name) focusedName = null;
+  refresh();
+}
+
+async function onDisconnect(name, ev) {
+  const w = windows.get(name);
+  if (!w || w.el.querySelector('.win-overlay')) return;
+  const sessions = await api.list().catch(() => []);
+  const alive = sessions.some(s => s.name === name);
+  if (!alive) { closeWindow(name); refresh(); return; } // Session beendet → Fenster weg
+  const ov = document.createElement('div');
+  ov.className = 'win-overlay';
+  ov.innerHTML = `<div class="big">── VERBINDUNG GETRENNT ──</div>
+    <div class="dim">Die Session läuft auf pve weiter.</div>
+    <button class="btn">[ RECONNECT ]</button>`;
+  ov.querySelector('button').addEventListener('click', () => { closeWindow(name); openWindow(name); });
+  w.el.appendChild(ov);
+}
+
+function makeDraggable(el, handle) {
+  handle.addEventListener('mousedown', e => {
+    if (e.target.closest('.win-btn')) return;
+    const sx = e.clientX - el.offsetLeft, sy = e.clientY - el.offsetTop;
+    const move = ev => {
+      el.style.left = Math.max(0, ev.clientX - sx) + 'px';
+      el.style.top = Math.max(0, ev.clientY - sy) + 'px';
+    };
+    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+    addEventListener('mousemove', move);
+    addEventListener('mouseup', up);
+  });
+}
+
+// ---------- Taskbar / Session-Liste ----------
+function fmtAge(ms) {
+  const m = Math.floor((Date.now() - ms) / 60000);
+  if (m < 1) return 'neu';
+  if (m < 60) return m + 'm';
+  const h = Math.floor(m / 60);
+  return h < 24 ? h + 'h' + (m % 60) + 'm' : Math.floor(h / 24) + 'd' + (h % 24) + 'h';
+}
+
+function makeChip(s) {
+  const m = metaOf(s.name);
+  const isClaude = /claude|node/.test(s.cmd);
+  const chip = document.createElement('div');
+  chip.className = 'task-chip' + (windows.has(s.name) ? ' open' : '') + (m.color ? ' tinted' : '');
+  if (m.color) chip.style.setProperty('--chip', m.color);
+  chip.title = `${s.name} · läuft seit ${fmtAge(s.created)} · Prozess: ${s.cmd}` + (windows.has(s.name) ? '' : ' · klicken zum Öffnen');
+  chip.innerHTML = `<span class="led ${isClaude ? 'claude' : (s.attached ? 'active' : '')}"></span>
+    <span class="chip-name">${s.name}</span><span class="dim">${s.cmd} · ${fmtAge(s.created)}</span>
+    <span class="chip-menu" title="Farbe / Ordner">⋯</span>
+    <span class="chip-kill" title="Session beenden">✕</span>`;
+  chip.addEventListener('click', e => {
+    if (e.target.classList.contains('chip-kill')) {
+      if (confirm(`${s.name} wirklich BEENDEN? Der Agent wird gekillt.`))
+        api.kill(s.name).then(() => { closeWindow(s.name); refresh(); });
+    } else if (e.target.classList.contains('chip-menu')) {
+      openChipMenu(s.name, e.target);
+    } else openWindow(s.name);
+  });
+  return chip;
+}
+
+function renderTaskbar(sessions) {
+  sessionList.innerHTML = '';
+  const valid = new Set(folders.map(f => f.id));
+  const grouped = new Map();  // folderId -> [session]
+  const loose = [];
+  for (const s of sessions) {
+    const fid = metaOf(s.name).folder;
+    if (fid && valid.has(fid)) (grouped.get(fid) || grouped.set(fid, []).get(fid)).push(s);
+    else loose.push(s);
+  }
+
+  for (const f of folders) {                       // alle Ordner zeigen — auch leere (zum Befüllen/Löschen)
+    const box = document.createElement('div');
+    box.className = 'folder';
+    const head = document.createElement('div');
+    head.className = 'folder-head';
+    head.innerHTML = `<span class="folder-name" title="Umbenennen">▣ ${esc(f.name)}</span><span class="folder-del" title="Ordner löschen">✕</span>`;
+    head.querySelector('.folder-name').addEventListener('click', () => renameFolder(f));
+    head.querySelector('.folder-del').addEventListener('click', () => deleteFolder(f));
+    box.appendChild(head);
+    const chips = document.createElement('div');
+    chips.className = 'folder-chips';
+    const list = grouped.get(f.id) || [];
+    if (list.length) list.forEach(s => chips.appendChild(makeChip(s)));
+    else chips.innerHTML = '<span class="folder-empty dim">— leer —</span>';
+    box.appendChild(chips);
+    sessionList.appendChild(box);
+  }
+  loose.forEach(s => sessionList.appendChild(makeChip(s)));
+}
+
+async function refresh() {
+  let sessions = [];
+  try { sessions = await api.list(); } catch { return; }
+  document.getElementById('session-count').textContent = sessions.length;
+  renderTaskbar(sessions);
+
+  for (const s of sessions) { // offene Fenster-Titel mit laufendem Prozess aktualisieren
+    const w = windows.get(s.name);
+    if (!w) continue;
+    const isClaude = /claude|node/.test(s.cmd);
+    w.el.querySelector('.t-cmd').textContent = '[' + s.cmd + ']';
+    w.el.querySelector('.win-title .led').className = 'led' + (isClaude ? '' : ' idle');
+  }
+}
+
+// ---------- Ordner anlegen / umbenennen / löschen ----------
+function createFolder(name) {
+  const f = { id: newFolderId(), name: name.trim() };
+  folders.push(f); saveFolders();
+  return f;
+}
+function renameFolder(f) {
+  const nm = prompt('Ordner umbenennen:', f.name);
+  if (nm && nm.trim()) { f.name = nm.trim(); saveFolders(); refresh(); }
+}
+function deleteFolder(f) {
+  if (!confirm(`Ordner "${f.name}" löschen? Die Agents bleiben bestehen und werden wieder lose.`)) return;
+  folders = folders.filter(x => x.id !== f.id);
+  for (const k in agentMeta) if (agentMeta[k].folder === f.id) delete agentMeta[k].folder;
+  saveFolders(); saveMeta(); refresh();
+}
+document.getElementById('btn-new-folder').addEventListener('click', () => {
+  const nm = prompt('Name des neuen Ordners:');
+  if (nm && nm.trim()) { createFolder(nm); refresh(); }
+});
+
+// ---------- Chip-Menü: Farbe wählen + in Ordner einsortieren ----------
+const chipMenu = document.createElement('div');
+chipMenu.id = 'chip-menu';
+chipMenu.hidden = true;
+document.body.appendChild(chipMenu);
+let chipMenuTarget = null;
+
+function openChipMenu(name, anchor) {
+  chipMenuTarget = name;
+  const m = metaOf(name);
+  chipMenu.innerHTML = `
+    <div class="cm-sec">FARBE</div>
+    <div class="cm-colors">
+      ${CHIP_COLORS.map(c => `<span class="cm-color${m.color === c ? ' sel' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}
+      <span class="cm-color cm-none${m.color ? '' : ' sel'}" data-c="" title="Standardfarbe">✕</span>
+    </div>
+    <div class="cm-sec">ORDNER</div>
+    <div class="cm-folders">
+      <div class="cm-folder${m.folder ? '' : ' sel'}" data-f="">— kein Ordner —</div>
+      ${folders.map(f => `<div class="cm-folder${m.folder === f.id ? ' sel' : ''}" data-f="${f.id}">▣ ${esc(f.name)}</div>`).join('')}
+      <div class="cm-folder cm-new">+ neuer Ordner …</div>
+    </div>`;
+  chipMenu.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  chipMenu.style.left = Math.max(6, Math.min(r.left, innerWidth - chipMenu.offsetWidth - 6)) + 'px';
+  chipMenu.style.bottom = (innerHeight - r.top + 6) + 'px'; // nach oben aufklappen (Taskbar ist unten)
+}
+function closeChipMenu() { chipMenu.hidden = true; chipMenuTarget = null; }
+
+chipMenu.addEventListener('click', e => {
+  const name = chipMenuTarget;
+  if (!name) return;
+  const m = metaOf(name);
+  const col = e.target.closest('.cm-color');
+  if (col) {
+    if (col.dataset.c) m.color = col.dataset.c; else delete m.color;
+    saveMeta(); closeChipMenu(); refresh(); return;
+  }
+  if (e.target.closest('.cm-new')) {
+    const nm = prompt('Name des neuen Ordners:');
+    if (nm && nm.trim()) { m.folder = createFolder(nm).id; saveMeta(); }
+    closeChipMenu(); refresh(); return;
+  }
+  const fol = e.target.closest('.cm-folder');
+  if (fol) {
+    if (fol.dataset.f) m.folder = fol.dataset.f; else delete m.folder;
+    saveMeta(); closeChipMenu(); refresh();
+  }
+});
+addEventListener('mousedown', e => {
+  if (!chipMenu.hidden && !chipMenu.contains(e.target) && !e.target.classList.contains('chip-menu')) closeChipMenu();
+});
+addEventListener('keydown', e => { if (!chipMenu.hidden && e.key === 'Escape') closeChipMenu(); });
+
+// ---------- File-Upload (Button oder Drag&Drop) ----------
+const toasts = document.createElement('div');
+toasts.id = 'toasts';
+document.body.appendChild(toasts);
+
+function toast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  toasts.appendChild(t);
+  return t;
+}
+
+// Zwischenablage-Bilder kommen oft als namenloser Blob → sinnvollen Namen + Endung geben.
+function namedFile(file) {
+  if (file.name) return file;
+  const ext = ((file.type || '').split('/')[1] || 'bin').replace('+xml', '');
+  try { return new File([file], `paste-${Date.now()}.${ext}`, { type: file.type }); }
+  catch { return file; } // sehr alte Browser ohne File-Konstruktor
+}
+
+// opts: { sessionName } → Pfad in die Session tippen (Drag&Drop aufs Fenster);
+//       { dir }         → in diesen /uploads-Unterordner laden (Datei-Manager).
+function uploadFile(file, opts = {}) {
+  file = namedFile(file);
+  return new Promise(resolve => {
+    const t = toast(`⇪ ${file.name} …`);
+    const xhr = new XMLHttpRequest();
+    let url = '/api/upload?name=' + encodeURIComponent(file.name);
+    if (opts.dir != null) url += '&dir=' + encodeURIComponent(opts.dir);
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) t.textContent = `⇪ ${file.name} ${Math.round(e.loaded / e.total * 100)}%`;
+    };
+    xhr.onload = () => {
+      let r = {}; try { r = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status === 200 && r.path) {
+        t.textContent = `✓ ${r.path}`;
+        t.classList.add('ok');
+        const w = windows.get(opts.sessionName); // Pfad in die Session tippen (ohne Enter)
+        if (w && w.ws.readyState === 1) w.ws.send(JSON.stringify({ t: 'i', d: r.path + ' ' }));
+      } else {
+        t.textContent = `✗ ${file.name}: ${r.error || 'HTTP ' + xhr.status}`;
+        t.classList.add('err');
+      }
+      setTimeout(() => t.remove(), 8000);
+      resolve(xhr.status === 200 && r.path);
+    };
+    xhr.onerror = () => { t.textContent = `✗ ${file.name}: Netzwerkfehler`; t.classList.add('err'); setTimeout(() => t.remove(), 8000); resolve(false); };
+    xhr.send(file);
+  });
+}
+
+async function uploadFiles(files, opts = {}) {
+  for (const f of files) await uploadFile(f, opts); // sequentiell, der Reihe nach
+}
+
+document.getElementById('btn-files').addEventListener('click', () => openFileManager());
+
+// ---------- Datei-Manager (alles unter /root/uploads) ----------
+const fileInput = document.getElementById('file-input');
+let fmPath = '';        // aktueller Pfad relativ zu /root/uploads
+let fmBusy = false;
+
+const fmModal = document.createElement('div');
+fmModal.id = 'fm-modal';
+fmModal.hidden = true;
+fmModal.innerHTML = `
+  <div class="fm-box">
+    <div class="fm-head">
+      <span class="fm-title">▣ FILE MANAGER <span class="dim">/root/uploads</span></span>
+      <button class="win-btn" id="fm-close" title="Schliessen">✕</button>
+    </div>
+    <div class="fm-bar">
+      <div class="fm-crumbs" id="fm-crumbs"></div>
+      <button class="btn fm-act" id="fm-mkdir">[ + ORDNER ]</button>
+      <button class="btn fm-act" id="fm-upload">[ ⇪ HOCHLADEN ]</button>
+    </div>
+    <div class="fm-list" id="fm-list"></div>
+    <div class="fm-foot dim" id="fm-foot">Tipp: Dateien hierher ziehen lädt sie in den aktuellen Ordner.</div>
+  </div>`;
+document.body.appendChild(fmModal);
+const fmList = fmModal.querySelector('#fm-list');
+const fmCrumbs = fmModal.querySelector('#fm-crumbs');
+
+function fmFmtSize(n) {
+  if (n < 1024) return n + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return n.toFixed(n < 10 ? 1 : 0) + ' ' + u[i];
+}
+
+async function fmReload() {
+  if (fmBusy) return;
+  fmBusy = true;
+  let data;
+  try { data = await api.files(fmPath); } catch { data = { error: 'Netzwerkfehler' }; }
+  fmBusy = false;
+  if (data.error) { fmList.innerHTML = `<div class="fm-empty err">✗ ${data.error}</div>`; return; }
+  fmPath = data.path || '';
+
+  // Breadcrumb: uploads / ordner / unterordner
+  const parts = fmPath ? fmPath.split('/') : [];
+  fmCrumbs.innerHTML = '';
+  const mkCrumb = (label, rel) => {
+    const a = document.createElement('span');
+    a.className = 'fm-crumb';
+    a.textContent = label;
+    a.addEventListener('click', () => { fmPath = rel; fmReload(); });
+    fmCrumbs.appendChild(a);
+  };
+  mkCrumb('uploads', '');
+  parts.forEach((p, i) => {
+    const sep = document.createElement('span'); sep.className = 'fm-sep'; sep.textContent = '/';
+    fmCrumbs.appendChild(sep);
+    mkCrumb(p, parts.slice(0, i + 1).join('/'));
+  });
+
+  // Liste
+  fmList.innerHTML = '';
+  if (!data.entries.length) { fmList.innerHTML = '<div class="fm-empty dim">— leer —</div>'; return; }
+  for (const e of data.entries) {
+    const rel = (fmPath ? fmPath + '/' : '') + e.name;
+    const row = document.createElement('div');
+    row.className = 'fm-row' + (e.dir ? ' is-dir' : '');
+    row.innerHTML = `
+      <span class="fm-icon">${e.dir ? '▣' : '·'}</span>
+      <span class="fm-name">${e.name}</span>
+      <span class="fm-meta dim">${e.dir ? '' : fmFmtSize(e.size)} · ${fmtAge(e.mtime)}</span>
+      <button class="fm-del" title="Löschen">✕</button>`;
+    if (e.dir) row.querySelector('.fm-name').addEventListener('click', () => { fmPath = rel; fmReload(); });
+    row.querySelector('.fm-del').addEventListener('click', async ev => {
+      ev.stopPropagation();
+      if (!confirm(`${e.name}${e.dir ? ' (Ordner samt Inhalt)' : ''} wirklich löschen?`)) return;
+      const r = await api.rm(rel);
+      if (r.error) toast(`✗ ${r.error}`).classList.add('err'); else fmReload();
+    });
+    fmList.appendChild(row);
+  }
+}
+
+function openFileManager() { fmModal.hidden = false; fmReload(); }
+function closeFileManager() { fmModal.hidden = true; }
+
+fmModal.querySelector('#fm-close').addEventListener('click', closeFileManager);
+fmModal.addEventListener('mousedown', e => { if (e.target === fmModal) closeFileManager(); });
+addEventListener('keydown', e => { if (!fmModal.hidden && e.key === 'Escape') closeFileManager(); });
+
+fmModal.querySelector('#fm-mkdir').addEventListener('click', async () => {
+  const name = prompt('Name des neuen Ordners:');
+  if (!name) return;
+  const r = await api.mkdir(fmPath, name);
+  if (r.error) toast(`✗ ${r.error}`).classList.add('err'); else fmReload();
+});
+
+fmModal.querySelector('#fm-upload').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', async () => {
+  const files = [...fileInput.files];
+  fileInput.value = '';
+  await uploadFiles(files, { dir: fmPath }); // in den offenen Ordner laden
+  if (!fmModal.hidden) fmReload();
+});
+
+// Drag&Drop direkt in den Manager → in den aktuellen Ordner laden
+fmModal.querySelector('.fm-box').addEventListener('dragover', e => { e.preventDefault(); fmModal.classList.add('dropping'); });
+fmModal.querySelector('.fm-box').addEventListener('dragleave', e => { if (!fmModal.querySelector('.fm-box').contains(e.relatedTarget)) fmModal.classList.remove('dropping'); });
+fmModal.querySelector('.fm-box').addEventListener('drop', async e => {
+  e.preventDefault();
+  fmModal.classList.remove('dropping');
+  if (!e.dataTransfer.files.length) return;
+  await uploadFiles([...e.dataTransfer.files], { dir: fmPath });
+  if (!fmModal.hidden) fmReload();
+});
+
+// Browser soll gedroppte Dateien ausserhalb der Fenster nicht selbst öffnen
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => e.preventDefault());
+
+// ---------- Paste-Dialog (iPhone: hier einfügen → in die Session schreiben) ----------
+// Ein rohes Terminal-Canvas nimmt am Handy keinen Zwischenablage-Inhalt an. Darum
+// fügt man hier in ein <textarea> ein (iOS: lange drücken → Einfügen) und schickt es
+// per term.paste() in die Session — das respektiert den Bracketed-Paste-Modus der App,
+// d.h. mehrzeilige Prompts landen in Claude als EIN Block statt Zeile-für-Zeile-Enter.
+let pasteTarget = null;
+const pasteModal = document.createElement('div');
+pasteModal.id = 'paste-modal';
+pasteModal.hidden = true;
+pasteModal.innerHTML = `
+  <div class="paste-box">
+    <div class="paste-head">
+      <span>⇪ EINFÜGEN → <span id="paste-target"></span></span>
+      <button class="win-btn" id="paste-close" title="Abbrechen">✕</button>
+    </div>
+    <textarea id="paste-text" placeholder="Hier Text einfügen (lange drücken → Einfügen) oder tippen. Bild einfügen (Strg+V) lädt es hoch und tippt den Pfad in die Session."
+      spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+    <div class="paste-actions">
+      <label class="btn paste-attach" title="Bild oder Datei anhängen (Handy: Kamera/Galerie) — wird hochgeladen, Pfad landet in der Session">📎 BILD/DATEI<input type="file" id="paste-file" multiple hidden></label>
+      <label class="paste-enter"><input type="checkbox" id="paste-enter"> + Enter</label>
+      <button class="btn" id="paste-send">[ EINFÜGEN ]</button>
+    </div>
+  </div>`;
+document.body.appendChild(pasteModal);
+const pasteText = pasteModal.querySelector('#paste-text');
+const pasteFile = pasteModal.querySelector('#paste-file');
+
+// Handy/Datei-Anhang aus dem Paste-Dialog: hochladen → Pfad in die Ziel-Session tippen.
+pasteFile.addEventListener('change', async () => {
+  const files = [...pasteFile.files];
+  pasteFile.value = '';
+  if (files.length && pasteTarget) await uploadFiles(files, { sessionName: pasteTarget });
+});
+
+// Bild direkt in das Textfeld einfügen (Desktop: Strg+V eines kopierten Bildes) →
+// hochladen statt als Text; reiner Text läuft normal weiter ins <textarea>.
+pasteText.addEventListener('paste', e => {
+  const imgs = imagesFromClipboard(e.clipboardData);
+  if (imgs.length && pasteTarget) { e.preventDefault(); uploadFiles(imgs, { sessionName: pasteTarget }); }
+});
+
+function openPaste(name) {
+  pasteTarget = name;
+  pasteModal.querySelector('#paste-target').textContent = name.toUpperCase();
+  pasteText.value = '';
+  pasteModal.querySelector('#paste-enter').checked = false;
+  pasteModal.hidden = false;
+  // Wenn der Browser Clipboard-Lesen erlaubt: gleich vorbefüllen (iOS fragt ggf. nach / verweigert still).
+  if (navigator.clipboard && navigator.clipboard.readText)
+    navigator.clipboard.readText().then(t => { if (t && !pasteText.value) pasteText.value = t; }).catch(() => {});
+  pasteText.focus();
+}
+
+function closePaste() { pasteModal.hidden = true; pasteTarget = null; }
+
+function sendPaste() {
+  const name = pasteTarget;
+  const w = windows.get(name);
+  const txt = pasteText.value;
+  if (w && w.ws.readyState === 1 && txt) {
+    w.term.paste(txt);                                                   // löst term.onData aus → geht über die WS
+    if (pasteModal.querySelector('#paste-enter').checked)
+      w.ws.send(JSON.stringify({ t: 'i', d: '\r' }));                    // Bracketed-Paste schickt nicht selbst ab
+  }
+  closePaste();
+  if (w) { focusWindow(name); w.term.focus(); }
+}
+
+pasteModal.querySelector('#paste-send').addEventListener('click', sendPaste);
+pasteModal.querySelector('#paste-close').addEventListener('click', closePaste);
+pasteModal.addEventListener('mousedown', e => { if (e.target === pasteModal) closePaste(); }); // Klick auf Backdrop
+addEventListener('keydown', e => { if (!pasteModal.hidden && e.key === 'Escape') closePaste(); });
+
+// ---------- Bild einfügen: global (Strg+V auf dem Desktop, egal wo der Fokus ist) ----------
+// Aus der Zwischenablage die Bild-/Datei-Elemente ziehen (kind === 'file').
+function imagesFromClipboard(dt) {
+  const out = [];
+  if (dt && dt.items) for (const it of dt.items) if (it.kind === 'file') { const f = it.getAsFile(); if (f) out.push(f); }
+  return out;
+}
+
+// Kopiert man am Computer ein Bild und drückt Strg+V, wird es in die aktuell fokussierte
+// (oder im Paste-Dialog gewählte) Session hochgeladen und der Pfad getippt. Reiner Text
+// bleibt unangetastet — den behandelt xterm bzw. das Paste-Textfeld selbst.
+addEventListener('paste', e => {
+  if (e.target === pasteText) return; // im Paste-Textfeld erledigt das dessen eigener Handler
+  const imgs = imagesFromClipboard(e.clipboardData);
+  if (!imgs.length) return;
+  const target = (!pasteModal.hidden && pasteTarget) || focusedName;
+  if (!target) { toast('✗ Kein Fenster im Fokus — erst Terminal anklicken').classList.add('err'); return; }
+  e.preventDefault();
+  uploadFiles(imgs, { sessionName: target });
+});
+
+// ---------- Copy-Dialog: Terminal-Inhalt markieren / kopieren (Desktop + Handy) ----------
+// tmux läuft mit "mouse on", darum kann man im Browser-Terminal nicht per Drag markieren
+// (das scrollt tmux). Stattdessen holen wir den Verlauf per capture-pane in ein readonly-
+// <textarea> — dort markiert man Teile oder kopiert alles (Clipboard-API, Fallback execCommand).
+let copyTarget = null;
+const copyModal = document.createElement('div');
+copyModal.id = 'copy-modal';
+copyModal.hidden = true;
+copyModal.innerHTML = `
+  <div class="copy-box">
+    <div class="copy-head">
+      <span>⧉ KOPIEREN ← <span id="copy-target"></span></span>
+      <button class="win-btn" id="copy-close" title="Schliessen">✕</button>
+    </div>
+    <textarea id="copy-text" readonly spellcheck="false"></textarea>
+    <div class="copy-actions">
+      <span class="dim" id="copy-hint">Text markieren zum Kopieren — oder unten alles.</span>
+      <button class="btn" id="copy-all">[ ALLES KOPIEREN ]</button>
+    </div>
+  </div>`;
+document.body.appendChild(copyModal);
+const copyText = copyModal.querySelector('#copy-text');
+
+async function copyToClipboard(text) {
+  try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; } }
+  catch { /* z.B. http (kein Secure-Context) → Fallback */ }
+  copyText.focus(); copyText.select();
+  try { return document.execCommand('copy'); } catch { return false; }
+}
+
+async function openCopy(name) {
+  copyTarget = name;
+  copyModal.querySelector('#copy-target').textContent = name.toUpperCase();
+  copyText.value = '… wird geladen …';
+  copyModal.hidden = false;
+  let txt = '';
+  try { txt = await api.capture(name); } catch { copyText.value = '✗ Konnte Inhalt nicht laden.'; return; }
+  copyText.value = txt.replace(/\n+$/, '') + '\n';   // trailing Leerzeilen weg
+  copyText.scrollTop = copyText.scrollHeight;         // ans Ende (aktuellste Zeile)
+}
+function closeCopy() { copyModal.hidden = true; copyTarget = null; }
+
+copyModal.querySelector('#copy-all').addEventListener('click', async () => {
+  const ok = await copyToClipboard(copyText.value);
+  const hint = copyModal.querySelector('#copy-hint');
+  hint.textContent = ok ? '✓ In die Zwischenablage kopiert.' : '✗ Kopieren blockiert — Text manuell markieren.';
+  hint.style.color = ok ? 'var(--green)' : 'var(--red)';
+});
+copyModal.querySelector('#copy-close').addEventListener('click', closeCopy);
+copyModal.addEventListener('mousedown', e => { if (e.target === copyModal) closeCopy(); });
+addEventListener('keydown', e => { if (!copyModal.hidden && e.key === 'Escape') closeCopy(); });
+
+// ---------- Aktionen + Uhr ----------
+document.getElementById('btn-new-shell').addEventListener('click', async () => {
+  const r = await api.create('shell');
+  if (r.name) openWindow(r.name); else alert(r.error || 'Fehler');
+});
+document.getElementById('btn-new-claude').addEventListener('click', async () => {
+  const r = await api.create('claude');
+  if (r.name) openWindow(r.name); else alert(r.error || 'Fehler');
+});
+
+document.getElementById('host-name').textContent = location.host || location.hostname;
+setInterval(() => {
+  document.getElementById('clock').textContent = new Date().toLocaleString('de-CH');
+}, 1000);
+setInterval(refresh, 4000);
+refresh();

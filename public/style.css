@@ -1,0 +1,345 @@
+/* ============ AGENT CONSOLE — CRT/CMD-Ästhetik ============ */
+:root {
+  --green: #39ff6e;
+  --green-dim: #1d8f42;
+  --green-faint: rgba(57, 255, 110, 0.25);
+  --amber: #ffb347;
+  --red: #ff4d4d;
+  --bg: #050905;
+  --panel: #0a120a;
+  --font: "Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--green);
+  font-family: var(--font);
+  overflow: hidden;
+}
+
+/* CRT-Overlay: Scanlines + Vignette über allem, klickdurchlässig */
+#crt {
+  pointer-events: none;
+  position: fixed; inset: 0; z-index: 9999;
+  background:
+    repeating-linear-gradient(0deg, rgba(0,0,0,0.18) 0px, rgba(0,0,0,0.18) 1px, transparent 1px, transparent 3px),
+    radial-gradient(ellipse at center, transparent 60%, rgba(0,0,0,0.45) 100%);
+}
+
+.dim { color: var(--green-dim); }
+
+/* ============ Topbar ============ */
+#topbar {
+  display: flex; align-items: center; gap: 24px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--green-faint);
+  background: linear-gradient(180deg, #0c150c, #060b06);
+  text-shadow: 0 0 6px var(--green-faint);
+}
+#logo { font-size: 9px; line-height: 1.1; color: var(--green); text-shadow: 0 0 8px var(--green-faint); }
+#topbar-info { font-size: 12px; flex: 1; }
+#topbar-buttons { display: flex; gap: 10px; }
+
+.btn {
+  background: transparent;
+  border: 1px solid var(--green-dim);
+  color: var(--green);
+  font-family: var(--font);
+  font-size: 13px;
+  padding: 6px 10px;
+  cursor: pointer;
+  text-shadow: 0 0 6px var(--green-faint);
+  transition: background 0.1s, box-shadow 0.1s;
+}
+.btn:hover { background: rgba(57,255,110,0.12); box-shadow: 0 0 12px var(--green-faint); }
+.btn-claude { color: var(--amber); border-color: #8f6a2a; text-shadow: 0 0 6px rgba(255,179,71,0.3); }
+.btn-claude:hover { background: rgba(255,179,71,0.10); box-shadow: 0 0 12px rgba(255,179,71,0.25); }
+
+/* ============ Desktop + Fenster ============ */
+#desktop { position: relative; height: calc(100vh - 96px); overflow: hidden; }
+
+.win {
+  position: absolute;
+  width: 780px; height: 480px;
+  min-width: 380px; min-height: 220px;
+  background: rgba(3, 6, 3, 0.96);
+  border: 1px solid var(--green-dim);
+  box-shadow: 0 0 24px rgba(0,0,0,0.8), 0 0 10px var(--green-faint);
+  display: flex; flex-direction: column;
+  resize: both; overflow: hidden;
+}
+.win.focused { border-color: var(--green); box-shadow: 0 0 30px rgba(0,0,0,0.9), 0 0 16px var(--green-faint); }
+
+.win-title {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px;
+  background: linear-gradient(180deg, #11210f, #081008);
+  border-bottom: 1px solid var(--green-faint);
+  cursor: move; user-select: none;
+  font-size: 12px;
+}
+.win-title .led { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); }
+.win-title .led.idle { background: var(--green-dim); box-shadow: none; }
+.win-title .t-name { flex: 1; letter-spacing: 1px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.win-title .t-cmd { color: var(--amber); font-size: 11px; }
+
+.win-btn {
+  background: transparent; border: 1px solid transparent;
+  color: var(--green-dim); font-family: var(--font); font-size: 12px;
+  padding: 1px 7px; cursor: pointer;
+}
+.win-btn:hover { color: var(--bg); }
+.win-btn.detach:hover { background: var(--green); }
+.win-btn.kill:hover { background: var(--red); color: #fff; }
+
+.win-term { flex: 1; padding: 4px; overflow: hidden; }
+.win-term .xterm { height: 100%; }
+
+/* Overlay wenn Verbindung weg, Session aber noch lebt */
+.win-overlay {
+  position: absolute; inset: 28px 0 0 0;
+  background: rgba(5,9,5,0.88);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  font-size: 13px; text-align: center;
+  z-index: 5;
+}
+.win-overlay .big { color: var(--amber); font-size: 15px; letter-spacing: 2px; }
+
+/* ============ Taskbar ============ */
+#taskbar {
+  position: fixed; bottom: 0; left: 0; right: 0;
+  display: flex; align-items: center; gap: 12px;
+  height: 40px; padding: 0 16px;
+  background: linear-gradient(0deg, #0c150c, #060b06);
+  border-top: 1px solid var(--green-faint);
+  font-size: 12px;
+}
+#session-list { display: flex; gap: 8px; overflow-x: auto; }
+
+.task-chip {
+  display: flex; align-items: center; gap: 7px;
+  border: 1px solid var(--green-dim);
+  padding: 3px 8px;
+  cursor: pointer; white-space: nowrap;
+  text-shadow: 0 0 6px var(--green-faint);
+}
+.task-chip:hover { background: rgba(57,255,110,0.10); }
+.task-chip.open { border-color: var(--green); background: rgba(57,255,110,0.07); }
+.task-chip .led { width: 7px; height: 7px; border-radius: 50%; background: var(--green-dim); }
+.task-chip .led.claude { background: var(--amber); box-shadow: 0 0 6px var(--amber); animation: pulse 1.6s infinite; }
+.task-chip .led.active { background: var(--green); box-shadow: 0 0 6px var(--green); }
+.task-chip .chip-menu { color: var(--green-dim); padding: 0 3px; cursor: pointer; }
+.task-chip .chip-menu:hover { color: var(--green); }
+.task-chip .chip-kill { color: var(--green-dim); padding: 0 3px; }
+.task-chip .chip-kill:hover { color: var(--red); }
+
+/* eingefärbter Agent (Farbe pro Browser gespeichert) */
+.task-chip.tinted { border-color: var(--chip); }
+.task-chip.tinted .led { background: var(--chip) !important; box-shadow: 0 0 6px var(--chip); }
+.task-chip.tinted .chip-name { color: var(--chip); }
+
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* ---- Taskbar-Ordner ---- */
+#btn-new-folder { font-size: 11px; padding: 4px 8px; }
+.folder {
+  display: flex; align-items: center; gap: 8px;
+  border: 1px dashed var(--green-faint);
+  padding: 2px 8px; white-space: nowrap;
+}
+.folder-head { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--amber); }
+.folder-name { cursor: pointer; }
+.folder-name:hover { text-decoration: underline; }
+.folder-del { cursor: pointer; color: var(--green-dim); padding: 0 2px; }
+.folder-del:hover { color: var(--red); }
+.folder-chips { display: flex; gap: 8px; }
+.folder-empty { font-size: 11px; padding: 0 4px; }
+
+/* ---- Chip-Menü (Farbe / Ordner) ---- */
+#chip-menu {
+  position: fixed; z-index: 9600;
+  min-width: 170px; padding: 4px 6px 6px;
+  background: var(--panel); border: 1px solid var(--green);
+  box-shadow: 0 0 24px rgba(0,0,0,0.9), 0 0 14px var(--green-faint);
+  font-size: 12px;
+}
+#chip-menu[hidden] { display: none; }
+.cm-sec { color: var(--green-dim); font-size: 10px; letter-spacing: 1px; margin: 6px 2px 4px; }
+.cm-colors { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px; }
+.cm-color {
+  width: 18px; height: 18px; border-radius: 50%;
+  cursor: pointer; border: 1px solid rgba(0,0,0,0.5);
+}
+.cm-color.sel { outline: 2px solid #fff; outline-offset: 1px; }
+.cm-color.cm-none {
+  background: transparent !important; border: 1px solid var(--green-dim);
+  color: var(--green-dim); text-align: center; line-height: 16px; font-size: 11px;
+}
+.cm-folder {
+  padding: 5px 6px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cm-folder:hover { background: rgba(57,255,110,0.12); }
+.cm-folder.sel { color: var(--amber); }
+.cm-folder.cm-new { color: var(--green-dim); border-top: 1px solid var(--green-faint); margin-top: 2px; }
+
+/* ============ Upload: Drop-Highlight + Toasts ============ */
+.win.dropping { border-color: var(--amber); box-shadow: 0 0 24px rgba(255,179,71,0.45); }
+.win.dropping .win-title { background: linear-gradient(180deg, #2a2110, #100c05); }
+
+#toasts {
+  position: fixed; right: 12px; bottom: 48px; z-index: 9000;
+  display: flex; flex-direction: column; gap: 6px; align-items: flex-end;
+  pointer-events: none;
+}
+.toast {
+  background: var(--panel); border: 1px solid var(--green-dim);
+  padding: 6px 10px; font-size: 12px; max-width: 70vw;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  text-shadow: 0 0 6px var(--green-faint);
+}
+.toast.ok { border-color: var(--green); }
+.toast.err { border-color: var(--red); color: var(--red); }
+
+/* ============ Paste-/Copy-Dialog (iPhone-Einfügen / Kopieren) ============ */
+#paste-modal, #copy-modal {
+  position: fixed; inset: 0; z-index: 9500;
+  background: rgba(2, 5, 2, 0.8);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+}
+#paste-modal[hidden], #copy-modal[hidden] { display: none; }
+.paste-box, .copy-box {
+  width: min(640px, 96vw); max-height: 88vh;
+  display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--green);
+  box-shadow: 0 0 30px rgba(0,0,0,0.9), 0 0 18px var(--green-faint);
+}
+.paste-head, .copy-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; font-size: 12px; letter-spacing: 1px;
+  background: linear-gradient(180deg, #11210f, #081008);
+  border-bottom: 1px solid var(--green-faint);
+}
+.paste-head span:first-child, .copy-head span:first-child { flex: 1; }
+.paste-head #paste-target, .copy-head #copy-target { color: var(--amber); }
+#paste-text, #copy-text {
+  flex: 1; min-height: 180px; resize: vertical;
+  background: var(--bg); color: var(--green);
+  border: none; outline: none;
+  font-family: var(--font); font-size: 16px; line-height: 1.4; /* 16px: kein iOS-Auto-Zoom beim Fokus */
+  padding: 10px;
+  text-shadow: 0 0 6px var(--green-faint);
+}
+#copy-text { white-space: pre; overflow: auto; }  /* Terminal-Layout erhalten, nicht umbrechen */
+.paste-actions, .copy-actions {
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 10px; border-top: 1px solid var(--green-faint);
+}
+.paste-enter { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--green-dim); cursor: pointer; }
+.paste-enter input { accent-color: var(--green); width: 16px; height: 16px; }
+.paste-attach { font-size: 12px; padding: 5px 8px; cursor: pointer; }
+#copy-hint { flex: 1; font-size: 12px; }
+#paste-send, #copy-all { font-size: 14px; margin-left: auto; }
+
+/* ============ Datei-Manager ============ */
+#fm-modal {
+  position: fixed; inset: 0; z-index: 9500;
+  background: rgba(2, 5, 2, 0.8);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+}
+#fm-modal[hidden] { display: none; }
+.fm-box {
+  width: min(720px, 96vw); height: min(80vh, 640px);
+  display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--green);
+  box-shadow: 0 0 30px rgba(0,0,0,0.9), 0 0 18px var(--green-faint);
+}
+#fm-modal.dropping .fm-box { border-color: var(--amber); box-shadow: 0 0 30px rgba(255,179,71,0.45); }
+.fm-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; font-size: 12px; letter-spacing: 1px;
+  background: linear-gradient(180deg, #11210f, #081008);
+  border-bottom: 1px solid var(--green-faint);
+}
+.fm-title { flex: 1; }
+.fm-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; border-bottom: 1px solid var(--green-faint);
+}
+.fm-crumbs { flex: 1; min-width: 120px; font-size: 12px; overflow-x: auto; white-space: nowrap; }
+.fm-crumb { cursor: pointer; color: var(--green); }
+.fm-crumb:hover { text-decoration: underline; }
+.fm-sep { color: var(--green-dim); padding: 0 4px; }
+.fm-act { font-size: 12px; padding: 5px 8px; }
+.fm-list { flex: 1; overflow-y: auto; padding: 4px 0; }
+.fm-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 5px 12px; font-size: 13px;
+  border-bottom: 1px solid rgba(57,255,110,0.07);
+}
+.fm-row:hover { background: rgba(57,255,110,0.07); }
+.fm-row.is-dir .fm-icon { color: var(--amber); }
+.fm-icon { width: 14px; text-align: center; color: var(--green-dim); }
+.fm-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fm-row.is-dir .fm-name { cursor: pointer; }
+.fm-row.is-dir .fm-name:hover { text-decoration: underline; }
+.fm-meta { font-size: 11px; white-space: nowrap; }
+.fm-del {
+  background: transparent; border: 1px solid transparent;
+  color: var(--green-dim); font-family: var(--font); font-size: 12px;
+  padding: 0 6px; cursor: pointer;
+}
+.fm-del:hover { background: var(--red); color: #fff; }
+.fm-empty { padding: 24px; text-align: center; font-size: 13px; }
+.fm-empty.err { color: var(--red); }
+.fm-foot { padding: 6px 10px; font-size: 11px; border-top: 1px solid var(--green-faint); }
+
+@media (max-width: 640px) {
+  .fm-box { width: 100%; height: 100%; }
+  .fm-bar .fm-act { flex: 1; }
+  .fm-row { padding: 9px 12px; font-size: 14px; }
+  .fm-del { padding: 4px 10px; }
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--green-dim); }
+::-webkit-scrollbar-track { background: var(--panel); }
+
+/* ============ Phone: ein Vollbild-Terminal, Wechsel über Taskbar ============ */
+@media (max-width: 640px) {
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+  /* Layout über Flow statt fester Höhen (Topbar darf umbrechen) */
+  body { display: flex; flex-direction: column; }
+
+  #topbar { flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
+  #logo { display: none; }                       /* ASCII-Logo zu breit */
+  #topbar-info { flex: 1 1 100%; font-size: 11px; line-height: 1.6; }
+  #topbar-buttons { flex: 1 1 100%; gap: 8px; }
+  #topbar-buttons .btn { flex: 1; font-size: 11px; padding: 9px 4px; white-space: nowrap; }
+
+  #desktop { flex: 1; height: auto; }            /* füllt Restplatz */
+  #taskbar { position: static; flex-shrink: 0; } /* im Flow am Spaltenende */
+
+  /* Schwebende Fenster → ein Vollbildfenster (oberstes per z-index sichtbar) */
+  .win {
+    left: 0 !important; top: 0 !important;
+    width: 100% !important; height: 100% !important;
+    min-width: 0; min-height: 0;
+    resize: none;
+  }
+  .win-title { cursor: default; }                /* kein Drag per Touch */
+  .win-title .t-cmd { display: none; }           /* Platz für PASTE-Button schaffen */
+  .win-btn { padding: 4px 10px; font-size: 13px; } /* fingergrosse Treffer */
+
+  .task-chip { padding: 6px 9px; }
+  .task-chip .chip-menu, .task-chip .chip-kill { padding: 4px 7px; }
+  #chip-menu { font-size: 14px; min-width: 200px; }
+  .cm-color { width: 24px; height: 24px; }
+  .cm-folder { padding: 9px 6px; }
+}
