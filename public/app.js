@@ -213,6 +213,8 @@ function openWindow(name) {
     const k = ev.key.toLowerCase();
     if (k === 'c') { ev.preventDefault(); smartCopy(name); return false; }
     if (k === 'v') { ev.preventDefault(); smartPaste(name); return false; }
+    const d = /^Digit([1-9])$/.exec(ev.code); // Strg+Umsch+1…9: Session wechseln
+    if (d) { ev.preventDefault(); focusSessionByIndex(Number(d[1]) - 1); return false; }
     return true;
   });
 
@@ -715,6 +717,11 @@ async function fmReload() {
     mkCrumb(p, parts.slice(0, i + 1).join('/'));
   });
 
+  // Fusszeile: Zähler statt statischem Tipp
+  const nd = data.entries.filter(x => x.dir).length;
+  fmModal.querySelector('#fm-foot').textContent =
+    `${nd} Ordner · ${data.entries.length - nd} Dateien — Dateien hierher ziehen lädt sie in den aktuellen Ordner.`;
+
   // Liste
   fmList.innerHTML = '';
   if (!data.entries.length) { fmList.innerHTML = '<div class="fm-empty dim">— leer —</div>'; return; }
@@ -724,10 +731,27 @@ async function fmReload() {
     row.className = 'fm-row' + (e.dir ? ' is-dir' : '');
     row.innerHTML = `
       <span class="fm-icon">${e.dir ? '▣' : '·'}</span>
-      <span class="fm-name">${e.name}</span>
+      <span class="fm-name">${esc(e.name)}</span>
       <span class="fm-meta dim">${e.dir ? '' : fmFmtSize(e.size)} · ${fmtAge(e.mtime)}</span>
+      ${e.dir ? '' : '<button class="fm-btn fm-dl" title="Herunterladen">↓</button>'}
+      <button class="fm-btn fm-ren" title="Umbenennen">✎</button>
       <button class="fm-del" title="Löschen">✕</button>`;
     if (e.dir) row.querySelector('.fm-name').addEventListener('click', () => { fmPath = rel; fmReload(); });
+    const dl = row.querySelector('.fm-dl');
+    if (dl) dl.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const a = document.createElement('a');
+      a.href = '/api/files/download?path=' + encodeURIComponent(rel);
+      a.download = e.name;
+      a.click();
+    });
+    row.querySelector('.fm-ren').addEventListener('click', async ev => {
+      ev.stopPropagation();
+      const nm = prompt('Neuer Name:', e.name);
+      if (!nm || nm === e.name) return;
+      const r = await api.rename(rel, nm);
+      if (r.error) toast(`✗ ${r.error}`).classList.add('err'); else fmReload();
+    });
     row.querySelector('.fm-del').addEventListener('click', async ev => {
       ev.stopPropagation();
       if (!confirm(`${e.name}${e.dir ? ' (Ordner samt Inhalt)' : ''} wirklich löschen?`)) return;
@@ -1026,6 +1050,66 @@ function openCtxMenu(name, x, y) {
 }
 addEventListener('mousedown', e => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtxMenu(); });
 addEventListener('keydown', e => { if (!ctxMenu.hidden && e.key === 'Escape') closeCtxMenu(); });
+
+// ---------- Session-Shortcuts: Strg+Umsch+1…9 ----------
+function focusSessionByIndex(i) {
+  api.list().then(sessions => {
+    sessions.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (sessions[i]) openWindow(sessions[i].name);
+  }).catch(() => {});
+}
+addEventListener('keydown', e => { // ausserhalb der Terminals (dort macht es der Key-Handler)
+  if (e.defaultPrevented || !e.ctrlKey || !e.shiftKey) return;
+  const d = /^Digit([1-9])$/.exec(e.code);
+  if (d) { e.preventDefault(); focusSessionByIndex(Number(d[1]) - 1); }
+});
+
+// ---------- Hilfe-Dialog ----------
+const helpModal = document.createElement('div');
+helpModal.id = 'help-modal';
+helpModal.hidden = true;
+helpModal.innerHTML = `
+  <div class="set-box help-box">
+    <div class="set-head">
+      <span>? HILFE — BEDIENUNG</span>
+      <button class="win-btn" id="help-close" title="Schliessen">✕</button>
+    </div>
+    <div class="set-body">
+      <div class="cm-sec">FENSTER</div>
+      <div class="help-grid">
+        <span>Titel ziehen</span><span>Fenster verschieben (Ecke: Grösse ändern)</span>
+        <span>Doppelklick / ▢</span><span>Maximieren ↔ Wiederherstellen</span>
+        <span>✕</span><span>Fenster schliessen — die Session läuft weiter</span>
+        <span>KILL</span><span>Session wirklich beenden</span>
+        <span class="dim" style="grid-column:1/-1">Position &amp; Grösse werden pro Agent gemerkt.</span>
+      </div>
+      <div class="cm-sec">KOPIEREN &amp; EINFÜGEN</div>
+      <div class="help-grid">
+        <span>Shift + Maus ziehen</span><span>Text im Terminal markieren</span>
+        <span>Strg+Umsch+C</span><span>Auswahl kopieren — ohne Auswahl: Verlaufs-Dialog</span>
+        <span>Strg+Umsch+V</span><span>Einfügen (Text/Bild) — Fallback: Dialog</span>
+        <span>Rechtsklick</span><span>Kontextmenü (Kopieren/Einfügen/Upload)</span>
+        <span>Strg+V (Bild)</span><span>Bild hochladen, Pfad landet in der Session</span>
+      </div>
+      <div class="cm-sec">TASTATUR</div>
+      <div class="help-grid">
+        <span>Strg+Umsch+1…9</span><span>Session 1…9 öffnen/fokussieren</span>
+        <span>Esc</span><span>Menü/Dialog schliessen</span>
+      </div>
+      <div class="cm-sec">TASKBAR &amp; DATEIEN</div>
+      <div class="help-grid">
+        <span>⋯ am Chip</span><span>Agent umbenennen, Farbe, Ordner zuweisen</span>
+        <span>Chip-Hover</span><span>Live-Vorschau der letzten Terminal-Zeilen</span>
+        <span>● am Chip</span><span>neue Ausgabe in nicht fokussiertem Fenster</span>
+        <span>Drag &amp; Drop</span><span>Datei aufs Fenster ziehen = Upload + Pfad tippen</span>
+      </div>
+    </div>
+  </div>`;
+document.body.appendChild(helpModal);
+helpModal.querySelector('#help-close').addEventListener('click', () => { helpModal.hidden = true; });
+helpModal.addEventListener('mousedown', e => { if (e.target === helpModal) helpModal.hidden = true; });
+addEventListener('keydown', e => { if (!helpModal.hidden && e.key === 'Escape') helpModal.hidden = true; });
+document.getElementById('btn-help').addEventListener('click', () => { helpModal.hidden = false; });
 
 // ---------- Einstellungs-Dialog ----------
 const setModal = document.createElement('div');
