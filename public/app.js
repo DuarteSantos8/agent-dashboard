@@ -15,6 +15,35 @@ const FOLD_KEY = 'ac_folders';    // [{ id, name }]
 const loadJSON = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch { return def; } };
 let agentMeta = loadJSON(META_KEY, {});
 let folders = loadJSON(FOLD_KEY, []);
+
+// Fenster-Geometrie pro Agent (Position/Groesse/Maximiert) — pro Gerät, darum localStorage.
+const GEO_KEY = 'ac_win_geo';     // { "agent-1": { l, t, w, h, max } }
+let winGeo = loadJSON(GEO_KEY, {});
+let geoTimer = null;
+const isPhone = () => matchMedia('(max-width: 640px)').matches;
+
+function saveWinGeo(name, el) {
+  if (isPhone()) return; // am Handy ist alles Vollbild — nichts zu merken
+  const g = winGeo[name] || (winGeo[name] = {});
+  if (el.classList.contains('maximized')) g.max = true;
+  else { // letzte Fenster-Position behalten, solange maximiert ist
+    g.max = false;
+    g.l = el.offsetLeft; g.t = el.offsetTop; g.w = el.offsetWidth; g.h = el.offsetHeight;
+  }
+  clearTimeout(geoTimer);
+  geoTimer = setTimeout(() => localStorage.setItem(GEO_KEY, JSON.stringify(winGeo)), 300);
+}
+
+// Fenster in den sichtbaren Desktop zwingen (Browser-Resize, alte gespeicherte Positionen).
+function clampWindow(el) {
+  if (isPhone() || el.classList.contains('maximized')) return;
+  const dw = desktop.clientWidth, dh = desktop.clientHeight;
+  if (!dw || !dh) return;
+  if (el.offsetWidth > dw) el.style.width = dw + 'px';
+  if (el.offsetHeight > dh) el.style.height = dh + 'px';
+  el.style.left = Math.max(0, Math.min(el.offsetLeft, dw - el.offsetWidth)) + 'px';
+  el.style.top = Math.max(0, Math.min(el.offsetTop, dh - el.offsetHeight)) + 'px';
+}
 const saveMeta = () => localStorage.setItem(META_KEY, JSON.stringify(agentMeta));
 const saveFolders = () => localStorage.setItem(FOLD_KEY, JSON.stringify(folders));
 const metaOf = name => agentMeta[name] || (agentMeta[name] = {});
@@ -45,21 +74,30 @@ function openWindow(name) {
 
   const el = document.createElement('div');
   el.className = 'win';
-  el.style.left = (30 + (cascade % 8) * 42) + 'px';
-  el.style.top = (20 + (cascade % 8) * 34) + 'px';
-  cascade++;
+  const geo = winGeo[name];
+  if (geo && !isPhone() && geo.w) { // gemerkte Position/Groesse wiederherstellen
+    el.style.left = geo.l + 'px'; el.style.top = geo.t + 'px';
+    el.style.width = geo.w + 'px'; el.style.height = geo.h + 'px';
+    if (geo.max) el.classList.add('maximized');
+  } else {
+    el.style.left = (30 + (cascade % 8) * 42) + 'px';
+    el.style.top = (20 + (cascade % 8) * 34) + 'px';
+    cascade++;
+  }
   el.innerHTML = `
     <div class="win-title">
       <span class="led"></span>
       <span class="t-name">C:\\PVE\\${name.toUpperCase()}</span>
       <span class="t-cmd"></span>
-      <button class="win-btn copy" title="Terminal-Inhalt kopieren (Tastatur: Strg+Umsch+C) — markieren oder alles kopieren, auch am Handy">COPY</button>
-      <button class="win-btn paste" title="Text oder Bild einfügen (Tastatur: Strg+Umsch+V) — am Handy hier statt ins Terminal">PASTE</button>
+      <button class="win-btn copy" title="Terminal-Inhalt kopieren (Strg+Umsch+C) — kopiert die Auswahl, sonst den Verlauf">COPY</button>
+      <button class="win-btn paste" title="Text oder Bild einfügen (Strg+Umsch+V) — am Handy hier statt ins Terminal">PASTE</button>
+      <button class="win-btn max" title="Maximieren / Wiederherstellen (auch: Doppelklick auf die Titelleiste)">▢</button>
       <button class="win-btn kill" title="Session BEENDEN (Agent wird gekillt)">KILL</button>
       <button class="win-btn detach" title="Fenster schliessen — Session läuft weiter">✕</button>
     </div>
     <div class="win-term"></div>`;
   desktop.appendChild(el);
+  clampWindow(el);
 
   const term = new Terminal({
     fontFamily: '"Cascadia Mono", Consolas, Menlo, monospace',
@@ -84,10 +122,11 @@ function openWindow(name) {
     return true;
   });
 
-  // Resize: CSS-resize am .win → Observer → fit → tmux
+  // Resize: CSS-resize am .win / Maximieren / Browser-Resize → Observer → fit → tmux
   const ro = new ResizeObserver(() => {
     fit.fit();
     if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows }));
+    saveWinGeo(name, el);
   });
   ro.observe(el);
 
@@ -121,9 +160,13 @@ function openWindow(name) {
     if (e.dataTransfer.files.length) uploadFiles([...e.dataTransfer.files], { sessionName: name });
   });
 
-  // Fokus + Drag
+  // Fokus + Drag + Maximieren
   el.addEventListener('mousedown', () => focusWindow(name));
-  makeDraggable(el, el.querySelector('.win-title'));
+  makeDraggable(el, el.querySelector('.win-title'), name);
+  el.querySelector('.win-title').addEventListener('dblclick', e => {
+    if (!e.target.closest('.win-btn')) toggleMaximize(name);
+  });
+  el.querySelector('.max').addEventListener('click', e => { e.stopPropagation(); toggleMaximize(name); });
   el.querySelector('.detach').addEventListener('click', e => { e.stopPropagation(); closeWindow(name); });
   el.querySelector('.copy').addEventListener('click', e => { e.stopPropagation(); openCopy(name); });
   el.querySelector('.paste').addEventListener('click', e => { e.stopPropagation(); openPaste(name); });
@@ -174,19 +217,35 @@ async function onDisconnect(name, ev) {
   w.el.appendChild(ov);
 }
 
-function makeDraggable(el, handle) {
+function makeDraggable(el, handle, name) {
   handle.addEventListener('mousedown', e => {
-    if (e.target.closest('.win-btn')) return;
+    if (e.target.closest('.win-btn') || el.classList.contains('maximized')) return;
     const sx = e.clientX - el.offsetLeft, sy = e.clientY - el.offsetTop;
-    const move = ev => {
-      el.style.left = Math.max(0, ev.clientX - sx) + 'px';
-      el.style.top = Math.max(0, ev.clientY - sy) + 'px';
+    const move = ev => { // beim Ziehen im Desktop bleiben (Titelleiste immer erreichbar)
+      const maxL = Math.max(0, desktop.clientWidth - el.offsetWidth);
+      const maxT = Math.max(0, desktop.clientHeight - 30);
+      el.style.left = Math.min(Math.max(0, ev.clientX - sx), maxL) + 'px';
+      el.style.top = Math.min(Math.max(0, ev.clientY - sy), maxT) + 'px';
     };
-    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+    const up = () => {
+      removeEventListener('mousemove', move); removeEventListener('mouseup', up);
+      saveWinGeo(name, el);
+    };
     addEventListener('mousemove', move);
     addEventListener('mouseup', up);
   });
 }
+
+function toggleMaximize(name) {
+  const w = windows.get(name);
+  if (!w || isPhone()) return; // am Handy ist ohnehin alles Vollbild
+  w.el.classList.toggle('maximized');
+  saveWinGeo(name, w.el); // der ResizeObserver fittet das Terminal gleich nach
+  focusWindow(name);
+}
+
+// Browser-Fenster oder Taskbar aendern die Desktop-Groesse → alle Fenster einfangen.
+new ResizeObserver(() => windows.forEach(w => clampWindow(w.el))).observe(desktop);
 
 // ---------- Taskbar / Session-Liste ----------
 function fmtAge(ms) {
@@ -675,7 +734,6 @@ document.getElementById('btn-new-claude').addEventListener('click', async () => 
   if (r.name) openWindow(r.name); else alert(r.error || 'Fehler');
 });
 
-document.getElementById('host-name').textContent = location.host || location.hostname;
 setInterval(() => {
   document.getElementById('clock').textContent = new Date().toLocaleString('de-CH');
 }, 1000);

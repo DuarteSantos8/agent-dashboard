@@ -19,6 +19,8 @@ html, body {
   font-family: var(--font);
   overflow: hidden;
 }
+/* Layout über Flex statt fester Höhen — Topbar/Taskbar dürfen wachsen, der Desktop füllt den Rest. */
+body { display: flex; flex-direction: column; }
 
 /* CRT-Overlay: Scanlines + Vignette über allem, klickdurchlässig */
 #crt {
@@ -59,7 +61,7 @@ html, body {
 .btn-claude:hover { background: rgba(255,179,71,0.10); box-shadow: 0 0 12px rgba(255,179,71,0.25); }
 
 /* ============ Desktop + Fenster ============ */
-#desktop { position: relative; height: calc(100vh - 96px); overflow: hidden; }
+#desktop { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 
 .win {
   position: absolute;
@@ -72,6 +74,12 @@ html, body {
   resize: both; overflow: hidden;
 }
 .win.focused { border-color: var(--green); box-shadow: 0 0 30px rgba(0,0,0,0.9), 0 0 16px var(--green-faint); }
+.win.maximized {
+  left: 0 !important; top: 0 !important;
+  width: 100% !important; height: 100% !important;
+  resize: none;
+}
+.win.maximized .win-title { cursor: default; }
 
 .win-title {
   display: flex; align-items: center; gap: 8px;
@@ -110,9 +118,9 @@ html, body {
 
 /* ============ Taskbar ============ */
 #taskbar {
-  position: fixed; bottom: 0; left: 0; right: 0;
+  flex-shrink: 0;
   display: flex; align-items: center; gap: 12px;
-  height: 40px; padding: 0 16px;
+  min-height: 40px; padding: 4px 16px;
   background: linear-gradient(0deg, #0c150c, #060b06);
   border-top: 1px solid var(--green-faint);
   font-size: 12px;
@@ -311,20 +319,20 @@ html, body {
 ::-webkit-scrollbar-track { background: var(--panel); }
 
 /* ============ Phone: ein Vollbild-Terminal, Wechsel über Taskbar ============ */
+/* Tablet / halbes Browserfenster: Topbar umbrechen lassen statt abschneiden */
+@media (max-width: 1180px) {
+  #topbar { flex-wrap: wrap; gap: 8px 16px; }
+  #topbar-buttons { flex-wrap: wrap; }
+}
+
 @media (max-width: 640px) {
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
-  /* Layout über Flow statt fester Höhen (Topbar darf umbrechen) */
-  body { display: flex; flex-direction: column; }
-
-  #topbar { flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
+  #topbar { gap: 8px 12px; padding: 8px 12px; }
   #logo { display: none; }                       /* ASCII-Logo zu breit */
   #topbar-info { flex: 1 1 100%; font-size: 11px; line-height: 1.6; }
   #topbar-buttons { flex: 1 1 100%; gap: 8px; }
   #topbar-buttons .btn { flex: 1; font-size: 11px; padding: 9px 4px; white-space: nowrap; }
-
-  #desktop { flex: 1; height: auto; }            /* füllt Restplatz */
-  #taskbar { position: static; flex-shrink: 0; } /* im Flow am Spaltenende */
 
   /* Schwebende Fenster → ein Vollbildfenster (oberstes per z-index sichtbar) */
   .win {
@@ -336,6 +344,7 @@ html, body {
   .win-title { cursor: default; }                /* kein Drag per Touch */
   .win-title .t-cmd { display: none; }           /* Platz für PASTE-Button schaffen */
   .win-btn { padding: 4px 10px; font-size: 13px; } /* fingergrosse Treffer */
+  .win-btn.max { display: none; }                /* Vollbild ist schon Standard */
 
   .task-chip { padding: 6px 9px; }
   .task-chip .chip-menu, .task-chip .chip-kill { padding: 4px 7px; }
