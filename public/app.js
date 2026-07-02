@@ -62,12 +62,74 @@ const api = {
   rm: rel => fetch('/api/files', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel }) }).then(r => r.json()),
 };
 
-// ---------- Fenster ----------
-const XTERM_THEME = {
-  background: '#030603', foreground: '#bdf5c8', cursor: '#39ff6e',
-  cursorAccent: '#030603', selectionBackground: 'rgba(57,255,110,0.3)',
-  green: '#39ff6e', brightGreen: '#7dffa0',
+// ---------- Einstellungen: Farbschema, Schrift, Cursor, Effekte (pro Gerät) ----------
+const SET_KEY = 'ac_settings';
+const DEFAULT_SETTINGS = {
+  accent: '#39ff6e', font: 'cascadia', fontSize: 14,
+  cursorStyle: 'block', cursorBlink: true,
+  crt: true, glow: true, copyOnSelect: false,
 };
+let settings = { ...DEFAULT_SETTINGS, ...loadJSON(SET_KEY, {}) };
+
+const THEME_PRESETS = [
+  { name: 'GREEN', accent: '#39ff6e' },
+  { name: 'AMBER', accent: '#ffb347' },
+  { name: 'ICE', accent: '#4db5ff' },
+  { name: 'PLASMA', accent: '#b388ff' },
+  { name: 'ALERT', accent: '#ff5555' },
+  { name: 'PAPER', accent: '#e0e0e0' },
+];
+const FONTS = {
+  cascadia: { label: 'Cascadia Mono', stack: '"Cascadia Mono", "Cascadia Code", Consolas, Menlo, "DejaVu Sans Mono", monospace' },
+  consolas: { label: 'Consolas', stack: 'Consolas, "Liberation Mono", Menlo, monospace' },
+  menlo:    { label: 'Menlo / SF Mono', stack: 'Menlo, "SF Mono", Monaco, Consolas, monospace' },
+  dejavu:   { label: 'DejaVu Sans Mono', stack: '"DejaVu Sans Mono", "Liberation Mono", Consolas, monospace' },
+  courier:  { label: 'Courier New', stack: '"Courier New", Courier, monospace' },
+  system:   { label: 'System-Monospace', stack: 'monospace' },
+};
+const fontStack = () => (FONTS[settings.font] || FONTS.cascadia).stack;
+
+// Farb-Mathe fürs Terminal-Theme (CSS macht das per color-mix, xterm braucht fertige Werte)
+function hex2rgb(h) {
+  h = String(h).replace('#', '');
+  if (h.length < 6) h = [...h].map(c => c + c).join('');
+  const n = parseInt(h.slice(0, 6), 16) || 0;
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const mix = (a, b, t) => {
+  const A = hex2rgb(a), B = hex2rgb(b);
+  return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join('');
+};
+
+function xtermTheme() {
+  const ac = settings.accent;
+  const [r, g, b] = hex2rgb(ac);
+  return {
+    background: mix(ac, '#000000', 0.97), foreground: mix(ac, '#f4f4f4', 0.65),
+    cursor: ac, cursorAccent: mix(ac, '#000000', 0.97),
+    selectionBackground: `rgba(${r},${g},${b},0.3)`,
+  };
+}
+
+// Einstellungen anwenden: CSS-Variablen + Body-Klassen + offene Terminals live umstellen.
+function applySettings() {
+  document.documentElement.style.setProperty('--accent', settings.accent);
+  document.documentElement.style.setProperty('--font', fontStack());
+  document.body.classList.toggle('no-crt', !settings.crt);
+  document.body.classList.toggle('no-glow', !settings.glow);
+  for (const w of windows.values()) {
+    Object.assign(w.term.options, {
+      fontSize: settings.fontSize, fontFamily: fontStack(),
+      cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
+      theme: xtermTheme(),
+    });
+    w.fit.fit(); // Zellmasse ändern sich mit der Schrift
+    if (w.ws.readyState === 1) w.ws.send(JSON.stringify({ t: 'r', c: w.term.cols, r: w.term.rows }));
+  }
+  localStorage.setItem(SET_KEY, JSON.stringify(settings));
+}
+
+// ---------- Fenster ----------
 
 function openWindow(name) {
   if (windows.has(name)) { focusWindow(name); return; }
@@ -100,8 +162,9 @@ function openWindow(name) {
   clampWindow(el);
 
   const term = new Terminal({
-    fontFamily: '"Cascadia Mono", Consolas, Menlo, monospace',
-    fontSize: 14, theme: XTERM_THEME, cursorBlink: true, scrollback: 0, // Scrollback macht tmux (Maus-Wheel)
+    fontFamily: fontStack(), fontSize: settings.fontSize, theme: xtermTheme(),
+    cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
+    scrollback: 0, // Scrollback macht tmux (Maus-Wheel)
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -176,6 +239,12 @@ function openWindow(name) {
     e.preventDefault();
     focusWindow(name);
     openCtxMenu(name, e.clientX, e.clientY);
+  });
+
+  // Copy-on-Select (Einstellung): Maus loslassen mit Auswahl → sofort kopieren
+  termEl.addEventListener('mouseup', () => {
+    if (settings.copyOnSelect)
+      setTimeout(() => { if (term.hasSelection()) copySelection(name); }, 0);
   });
   el.querySelector('.kill').addEventListener('click', e => {
     e.stopPropagation();
@@ -837,6 +906,91 @@ function openCtxMenu(name, x, y) {
 addEventListener('mousedown', e => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtxMenu(); });
 addEventListener('keydown', e => { if (!ctxMenu.hidden && e.key === 'Escape') closeCtxMenu(); });
 
+// ---------- Einstellungs-Dialog ----------
+const setModal = document.createElement('div');
+setModal.id = 'set-modal';
+setModal.hidden = true;
+setModal.innerHTML = `
+  <div class="set-box">
+    <div class="set-head">
+      <span>⚙ EINSTELLUNGEN</span>
+      <button class="win-btn" id="set-close" title="Schliessen">✕</button>
+    </div>
+    <div class="set-body">
+      <div class="cm-sec">FARBSCHEMA</div>
+      <div class="set-themes" id="set-themes"></div>
+      <label class="set-row">EIGENE FARBE
+        <input type="color" id="set-accent"></label>
+      <div class="cm-sec">TERMINAL</div>
+      <label class="set-row">SCHRIFT
+        <select id="set-font">${Object.entries(FONTS).map(([id, f]) =>
+          `<option value="${id}">${f.label}</option>`).join('')}</select></label>
+      <label class="set-row">SCHRIFTGRÖSSE <span class="dim" id="set-fs-val"></span>
+        <input type="range" id="set-fs" min="10" max="22" step="1"></label>
+      <label class="set-row">CURSOR
+        <select id="set-cursor">
+          <option value="block">Block</option>
+          <option value="bar">Strich</option>
+          <option value="underline">Unterstrich</option>
+        </select></label>
+      <label class="set-row set-check"><input type="checkbox" id="set-blink"> Cursor blinkt</label>
+      <div class="cm-sec">EFFEKTE</div>
+      <label class="set-row set-check"><input type="checkbox" id="set-crt"> CRT-Scanlines</label>
+      <label class="set-row set-check"><input type="checkbox" id="set-glow"> Text-Glow</label>
+      <div class="cm-sec">BEDIENUNG</div>
+      <label class="set-row set-check"><input type="checkbox" id="set-cos"> Auswahl automatisch kopieren (Copy-on-Select)</label>
+    </div>
+    <div class="set-foot">
+      <span class="dim">Gilt für dieses Gerät (Browser).</span>
+      <button class="btn" id="set-reset">[ ZURÜCKSETZEN ]</button>
+    </div>
+  </div>`;
+document.body.appendChild(setModal);
+
+function syncSettingsUI() {
+  const themes = setModal.querySelector('#set-themes');
+  themes.innerHTML = THEME_PRESETS.map(t =>
+    `<button class="set-theme${settings.accent.toLowerCase() === t.accent ? ' sel' : ''}"
+       data-accent="${t.accent}" style="--accent:${t.accent}">${t.name}</button>`).join('');
+  themes.querySelectorAll('.set-theme').forEach(b =>
+    b.addEventListener('click', () => { settings.accent = b.dataset.accent; applySettings(); syncSettingsUI(); }));
+  setModal.querySelector('#set-accent').value = /^#[0-9a-fA-F]{6}$/.test(settings.accent) ? settings.accent : '#39ff6e';
+  setModal.querySelector('#set-font').value = FONTS[settings.font] ? settings.font : 'cascadia';
+  setModal.querySelector('#set-fs').value = settings.fontSize;
+  setModal.querySelector('#set-fs-val').textContent = settings.fontSize + 'px';
+  setModal.querySelector('#set-cursor').value = settings.cursorStyle;
+  setModal.querySelector('#set-blink').checked = settings.cursorBlink;
+  setModal.querySelector('#set-crt').checked = settings.crt;
+  setModal.querySelector('#set-glow').checked = settings.glow;
+  setModal.querySelector('#set-cos').checked = settings.copyOnSelect;
+}
+
+setModal.querySelector('#set-accent').addEventListener('input', e => {
+  settings.accent = e.target.value; applySettings(); syncSettingsUI();
+});
+setModal.querySelector('#set-font').addEventListener('change', e => {
+  settings.font = e.target.value; applySettings();
+});
+setModal.querySelector('#set-fs').addEventListener('input', e => {
+  settings.fontSize = Number(e.target.value) || 14;
+  setModal.querySelector('#set-fs-val').textContent = settings.fontSize + 'px';
+  applySettings();
+});
+setModal.querySelector('#set-cursor').addEventListener('change', e => {
+  settings.cursorStyle = e.target.value; applySettings();
+});
+for (const [id, key] of [['set-blink', 'cursorBlink'], ['set-crt', 'crt'], ['set-glow', 'glow'], ['set-cos', 'copyOnSelect']])
+  setModal.querySelector('#' + id).addEventListener('change', e => { settings[key] = e.target.checked; applySettings(); });
+setModal.querySelector('#set-reset').addEventListener('click', () => {
+  settings = { ...DEFAULT_SETTINGS }; applySettings(); syncSettingsUI();
+});
+setModal.querySelector('#set-close').addEventListener('click', () => { setModal.hidden = true; });
+setModal.addEventListener('mousedown', e => { if (e.target === setModal) setModal.hidden = true; });
+addEventListener('keydown', e => { if (!setModal.hidden && e.key === 'Escape') setModal.hidden = true; });
+document.getElementById('btn-settings').addEventListener('click', () => {
+  syncSettingsUI(); setModal.hidden = false;
+});
+
 // ---------- Aktionen + Uhr ----------
 document.getElementById('btn-new-shell').addEventListener('click', async () => {
   const r = await api.create('shell');
@@ -847,8 +1001,9 @@ document.getElementById('btn-new-claude').addEventListener('click', async () => 
   if (r.name) openWindow(r.name); else alert(r.error || 'Fehler');
 });
 
-setInterval(() => {
-  document.getElementById('clock').textContent = new Date().toLocaleString('de-CH');
-}, 1000);
+const tick = () => { document.getElementById('clock').textContent = new Date().toLocaleString('de-CH'); };
+setInterval(tick, 1000);
+tick();
+applySettings();
 setInterval(refresh, 4000);
 refresh();
