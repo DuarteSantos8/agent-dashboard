@@ -154,10 +154,29 @@ body.no-glow * { text-shadow: none !important; }
 .task-chip .chip-kill { color: var(--green-dim); padding: 0 3px; }
 .task-chip .chip-kill:hover { color: var(--red); }
 
-/* eingefärbter Agent (Farbe pro Browser gespeichert) */
+/* eingefärbter Agent (Farbe serverseitig geteilt) */
 .task-chip.tinted { border-color: var(--chip); }
 .task-chip.tinted .led { background: var(--chip) !important; box-shadow: 0 0 6px var(--chip); }
 .task-chip.tinted .chip-name { color: var(--chip); }
+
+/* neue Ausgabe in nicht fokussiertem Fenster → pulsierender Punkt am Chip */
+.task-chip.unread .chip-name::after {
+  content: ' ●'; color: var(--amber);
+  animation: pulse 1.6s infinite;
+}
+
+/* Hover-Vorschau: letzte Terminal-Zeilen über der Taskbar */
+#peek {
+  position: fixed; z-index: 9400;
+  max-width: min(680px, 92vw); max-height: 40vh;
+  padding: 8px 10px; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--green-dim);
+  box-shadow: 0 0 24px rgba(0,0,0,0.9), 0 0 12px var(--green-faint);
+  font-family: var(--font); font-size: 11px; line-height: 1.35;
+  color: var(--green); white-space: pre;
+  pointer-events: none;
+}
+#peek[hidden] { display: none; }
 
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 
@@ -171,10 +190,16 @@ body.no-glow * { text-shadow: none !important; }
 .folder-head { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--amber); }
 .folder-name { cursor: pointer; }
 .folder-name:hover { text-decoration: underline; }
+.folder-menu { cursor: pointer; color: var(--green-dim); padding: 0 2px; }
+.folder-menu:hover { color: var(--green); }
 .folder-del { cursor: pointer; color: var(--green-dim); padding: 0 2px; }
 .folder-del:hover { color: var(--red); }
 .folder-chips { display: flex; gap: 8px; }
 .folder-empty { font-size: 11px; padding: 0 4px; }
+
+/* eingefärbter Ordner (Farbe serverseitig geteilt) */
+.folder.tinted { border-color: var(--chip); }
+.folder.tinted .folder-head { color: var(--chip); }
 
 /* ---- Chip-Menü (Farbe / Ordner) ---- */
 #chip-menu {

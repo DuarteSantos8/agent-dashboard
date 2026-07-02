@@ -8,10 +8,12 @@ let zTop = 10;
 let cascade = 0;
 let focusedName = null;
 
-// ---------- Agent-Metadaten: Farbe + Ordner (rein clientseitig, pro Browser) ----------
-// tmux kennt nur "agent-N"; Farbe/Ordner sind reine Ansichts-Sache und liegen in localStorage.
-const META_KEY = 'ac_agent_meta'; // { "agent-1": { color, folder } }
-const FOLD_KEY = 'ac_folders';    // [{ id, name }]
+// ---------- Agent-Metadaten: Farbe + Name + Ordner (serverseitig geteilt) ----------
+// tmux kennt nur "agent-N"; Farbe/Alias/Ordner liegen in data/meta.json auf dem Server,
+// damit alle Geräte dieselbe Ansicht sehen. localStorage dient nur noch als Start-Cache
+// und Migrationsquelle für Bestände aus der alten Pro-Browser-Version.
+const META_KEY = 'ac_agent_meta'; // { "agent-1": { color, folder, alias } }
+const FOLD_KEY = 'ac_folders';    // [{ id, name, color }]
 const loadJSON = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch { return def; } };
 let agentMeta = loadJSON(META_KEY, {});
 let folders = loadJSON(FOLD_KEY, []);
@@ -44,8 +46,30 @@ function clampWindow(el) {
   el.style.left = Math.max(0, Math.min(el.offsetLeft, dw - el.offsetWidth)) + 'px';
   el.style.top = Math.max(0, Math.min(el.offsetTop, dh - el.offsetHeight)) + 'px';
 }
-const saveMeta = () => localStorage.setItem(META_KEY, JSON.stringify(agentMeta));
-const saveFolders = () => localStorage.setItem(FOLD_KEY, JSON.stringify(folders));
+// Änderungen debounced zum Server schieben; localStorage als Cache mitschreiben.
+let metaDirty = false; // lokale Änderung unterwegs → eingehende Server-Stände nicht drüberbügeln
+let metaTimer = null;
+function pushMeta() {
+  metaDirty = true;
+  localStorage.setItem(META_KEY, JSON.stringify(agentMeta));
+  localStorage.setItem(FOLD_KEY, JSON.stringify(folders));
+  clearTimeout(metaTimer);
+  metaTimer = setTimeout(async () => {
+    try { await api.metaPut({ agents: agentMeta, folders }); metaDirty = false; }
+    catch { flash('✗ Sync der Farben/Ordner fehlgeschlagen', 'err'); }
+  }, 400);
+}
+
+async function loadServerMeta() {
+  let m;
+  try { m = await api.metaGet(); } catch { return; } // offline o.ä. → lokaler Stand bleibt
+  if (metaDirty) return; // eigener PUT ist unterwegs
+  const hasServer = Object.keys(m.agents || {}).length || (m.folders || []).length;
+  const hasLocal = Object.keys(agentMeta).some(k => Object.keys(agentMeta[k]).length) || folders.length;
+  if (!hasServer && hasLocal) { pushMeta(); return; } // Migration: alten Browser-Stand hochladen
+  agentMeta = m.agents || {};
+  folders = m.folders || [];
+}
 const metaOf = name => agentMeta[name] || (agentMeta[name] = {});
 const newFolderId = () => 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -60,6 +84,10 @@ const api = {
   files: rel => fetch('/api/files?path=' + encodeURIComponent(rel || '')).then(r => r.json()),
   mkdir: (rel, name) => fetch('/api/files/mkdir', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel, name }) }).then(r => r.json()),
   rm: rel => fetch('/api/files', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel }) }).then(r => r.json()),
+  rename: (rel, name) => fetch('/api/files/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: rel, name }) }).then(r => r.json()),
+  metaGet: () => fetch('/api/meta').then(r => r.json()),
+  metaPut: m => fetch('/api/meta', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
 };
 
 // ---------- Einstellungen: Farbschema, Schrift, Cursor, Effekte (pro Gerät) ----------
@@ -149,7 +177,7 @@ function openWindow(name) {
   el.innerHTML = `
     <div class="win-title">
       <span class="led"></span>
-      <span class="t-name">C:\\PVE\\${name.toUpperCase()}</span>
+      <span class="t-name">${esc(winTitle(name))}</span>
       <span class="t-cmd"></span>
       <button class="win-btn copy" title="Terminal-Inhalt kopieren (Strg+Umsch+C) — kopiert die Auswahl, sonst den Verlauf">COPY</button>
       <button class="win-btn paste" title="Text oder Bild einfügen (Strg+Umsch+V) — am Handy hier statt ins Terminal">PASTE</button>
@@ -172,7 +200,10 @@ function openWindow(name) {
   fit.fit();
 
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?session=${name}&cols=${term.cols}&rows=${term.rows}`);
-  ws.onmessage = e => term.write(e.data);
+  ws.onmessage = e => {
+    term.write(e.data);
+    if (focusedName !== name || document.hidden) markUnread(name); // Aktivitäts-Punkt am Chip
+  };
   ws.onclose = ev => onDisconnect(name, ev);
   term.onData(d => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'i', d })); });
 
@@ -264,6 +295,7 @@ function focusWindow(name) {
   w.el.classList.add('focused');
   w.el.style.zIndex = ++zTop;
   focusedName = name;
+  clearUnread(name);
 }
 
 function closeWindow(name) { // nur Ansicht — tmux-Session läuft weiter
@@ -323,6 +355,50 @@ function toggleMaximize(name) {
 // Browser-Fenster oder Taskbar aendern die Desktop-Groesse → alle Fenster einfangen.
 new ResizeObserver(() => windows.forEach(w => clampWindow(w.el))).observe(desktop);
 
+// ---------- Aktivität + Hover-Vorschau ----------
+const unread = new Set(); // Sessions mit neuer Ausgabe, deren Fenster gerade nicht im Fokus ist
+function markUnread(name) {
+  if (unread.has(name)) return;
+  unread.add(name);
+  const c = sessionList.querySelector(`.task-chip[data-name="${name}"]`);
+  if (c) c.classList.add('unread');
+}
+function clearUnread(name) {
+  if (!unread.delete(name)) return;
+  const c = sessionList.querySelector(`.task-chip[data-name="${name}"]`);
+  if (c) c.classList.remove('unread');
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && focusedName) clearUnread(focusedName);
+});
+
+// Chip-Hover: nach kurzer Pause die letzten Terminal-Zeilen als Live-Vorschau einblenden.
+const peek = document.createElement('pre');
+peek.id = 'peek';
+peek.hidden = true;
+document.body.appendChild(peek);
+let peekTimer = null, peekFor = null;
+function hidePeek() { clearTimeout(peekTimer); peek.hidden = true; peekFor = null; }
+function armPeek(chip, name) {
+  if (!matchMedia('(hover: hover)').matches) return; // Touch hat kein Hover
+  chip.addEventListener('mouseenter', () => {
+    clearTimeout(peekTimer);
+    peekFor = name;
+    peekTimer = setTimeout(async () => {
+      let txt = '';
+      try { txt = await fetch('/api/sessions/' + name + '/preview').then(r => r.text()); } catch { return; }
+      if (peekFor !== name) return; // Maus ist längst woanders
+      peek.textContent = txt.replace(/\s+$/, '') || '— leer —';
+      peek.hidden = false;
+      const r = chip.getBoundingClientRect();
+      peek.style.left = Math.max(6, Math.min(r.left, innerWidth - peek.offsetWidth - 6)) + 'px';
+      peek.style.bottom = (innerHeight - r.top + 8) + 'px';
+    }, 350);
+  });
+  chip.addEventListener('mouseleave', hidePeek);
+  chip.addEventListener('mousedown', hidePeek);
+}
+
 // ---------- Taskbar / Session-Liste ----------
 function fmtAge(ms) {
   const m = Math.floor((Date.now() - ms) / 60000);
@@ -336,12 +412,14 @@ function makeChip(s) {
   const m = metaOf(s.name);
   const isClaude = /claude|node/.test(s.cmd);
   const chip = document.createElement('div');
-  chip.className = 'task-chip' + (windows.has(s.name) ? ' open' : '') + (m.color ? ' tinted' : '');
+  chip.className = 'task-chip' + (windows.has(s.name) ? ' open' : '') +
+    (m.color ? ' tinted' : '') + (unread.has(s.name) ? ' unread' : '');
+  chip.dataset.name = s.name;
   if (m.color) chip.style.setProperty('--chip', m.color);
-  chip.title = `${s.name} · läuft seit ${fmtAge(s.created)} · Prozess: ${s.cmd}` + (windows.has(s.name) ? '' : ' · klicken zum Öffnen');
+  chip.title = `${s.name}${m.alias ? ' „' + m.alias + '"' : ''} · läuft seit ${fmtAge(s.created)} · Prozess: ${s.cmd}` + (windows.has(s.name) ? '' : ' · klicken zum Öffnen');
   chip.innerHTML = `<span class="led ${isClaude ? 'claude' : (s.attached ? 'active' : '')}"></span>
-    <span class="chip-name">${s.name}</span><span class="dim">${s.cmd} · ${fmtAge(s.created)}</span>
-    <span class="chip-menu" title="Farbe / Ordner">⋯</span>
+    <span class="chip-name">${esc(m.alias || s.name)}</span><span class="dim">${esc(s.cmd)} · ${fmtAge(s.created)}</span>
+    <span class="chip-menu" title="Name / Farbe / Ordner">⋯</span>
     <span class="chip-kill" title="Session beenden">✕</span>`;
   chip.addEventListener('click', e => {
     if (e.target.classList.contains('chip-kill')) {
@@ -351,6 +429,7 @@ function makeChip(s) {
       openChipMenu(s.name, e.target);
     } else openWindow(s.name);
   });
+  armPeek(chip, s.name);
   return chip;
 }
 
@@ -367,11 +446,13 @@ function renderTaskbar(sessions) {
 
   for (const f of folders) {                       // alle Ordner zeigen — auch leere (zum Befüllen/Löschen)
     const box = document.createElement('div');
-    box.className = 'folder';
+    box.className = 'folder' + (f.color ? ' tinted' : '');
+    if (f.color) box.style.setProperty('--chip', f.color);
     const head = document.createElement('div');
     head.className = 'folder-head';
-    head.innerHTML = `<span class="folder-name" title="Umbenennen">▣ ${esc(f.name)}</span><span class="folder-del" title="Ordner löschen">✕</span>`;
+    head.innerHTML = `<span class="folder-name" title="Umbenennen">▣ ${esc(f.name)}</span><span class="folder-menu" title="Farbe">⋯</span><span class="folder-del" title="Ordner löschen">✕</span>`;
     head.querySelector('.folder-name').addEventListener('click', () => renameFolder(f));
+    head.querySelector('.folder-menu').addEventListener('click', e => openFolderMenu(f, e.target));
     head.querySelector('.folder-del').addEventListener('click', () => deleteFolder(f));
     box.appendChild(head);
     const chips = document.createElement('div');
@@ -385,9 +466,13 @@ function renderTaskbar(sessions) {
   loose.forEach(s => sessionList.appendChild(makeChip(s)));
 }
 
+const winTitle = name => 'C:\\PVE\\' + (metaOf(name).alias || name).toUpperCase();
+
+let metaPoll = 0;
 async function refresh() {
   let sessions = [];
   try { sessions = await api.list(); } catch { return; }
+  if (++metaPoll % 3 === 0) await loadServerMeta(); // ~12s: Änderungen anderer Geräte übernehmen
   document.getElementById('session-count').textContent = sessions.length;
   renderTaskbar(sessions);
 
@@ -395,6 +480,7 @@ async function refresh() {
     const w = windows.get(s.name);
     if (!w) continue;
     const isClaude = /claude|node/.test(s.cmd);
+    w.el.querySelector('.t-name').textContent = winTitle(s.name);
     w.el.querySelector('.t-cmd').textContent = '[' + s.cmd + ']';
     w.el.querySelector('.win-title .led').className = 'led' + (isClaude ? '' : ' idle');
   }
@@ -403,18 +489,18 @@ async function refresh() {
 // ---------- Ordner anlegen / umbenennen / löschen ----------
 function createFolder(name) {
   const f = { id: newFolderId(), name: name.trim() };
-  folders.push(f); saveFolders();
+  folders.push(f); pushMeta();
   return f;
 }
 function renameFolder(f) {
   const nm = prompt('Ordner umbenennen:', f.name);
-  if (nm && nm.trim()) { f.name = nm.trim(); saveFolders(); refresh(); }
+  if (nm && nm.trim()) { f.name = nm.trim(); pushMeta(); refresh(); }
 }
 function deleteFolder(f) {
   if (!confirm(`Ordner "${f.name}" löschen? Die Agents bleiben bestehen und werden wieder lose.`)) return;
   folders = folders.filter(x => x.id !== f.id);
   for (const k in agentMeta) if (agentMeta[k].folder === f.id) delete agentMeta[k].folder;
-  saveFolders(); saveMeta(); refresh();
+  pushMeta(); refresh();
 }
 document.getElementById('btn-new-folder').addEventListener('click', () => {
   const nm = prompt('Name des neuen Ordners:');
@@ -428,10 +514,20 @@ chipMenu.hidden = true;
 document.body.appendChild(chipMenu);
 let chipMenuTarget = null;
 
+function placeMenu(anchor) { // über dem Anker aufklappen (Taskbar ist unten)
+  chipMenu.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  chipMenu.style.left = Math.max(6, Math.min(r.left, innerWidth - chipMenu.offsetWidth - 6)) + 'px';
+  chipMenu.style.bottom = (innerHeight - r.top + 6) + 'px';
+}
+
 function openChipMenu(name, anchor) {
   chipMenuTarget = name;
+  chipMenu.onclick = null; // evtl. aktiver Ordner-Modus
   const m = metaOf(name);
   chipMenu.innerHTML = `
+    <div class="cm-sec">AGENT ${esc(name.replace(PREFIX_RE, '#'))}</div>
+    <div class="cm-folder cm-rename">✎ ${m.alias ? esc(m.alias) + ' — umbenennen' : 'Namen vergeben'} …</div>
     <div class="cm-sec">FARBE</div>
     <div class="cm-colors">
       ${CHIP_COLORS.map(c => `<span class="cm-color${m.color === c ? ' sel' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}
@@ -443,31 +539,56 @@ function openChipMenu(name, anchor) {
       ${folders.map(f => `<div class="cm-folder${m.folder === f.id ? ' sel' : ''}" data-f="${f.id}">▣ ${esc(f.name)}</div>`).join('')}
       <div class="cm-folder cm-new">+ neuer Ordner …</div>
     </div>`;
-  chipMenu.hidden = false;
-  const r = anchor.getBoundingClientRect();
-  chipMenu.style.left = Math.max(6, Math.min(r.left, innerWidth - chipMenu.offsetWidth - 6)) + 'px';
-  chipMenu.style.bottom = (innerHeight - r.top + 6) + 'px'; // nach oben aufklappen (Taskbar ist unten)
+  placeMenu(anchor);
 }
+const PREFIX_RE = /^agent-/;
 function closeChipMenu() { chipMenu.hidden = true; chipMenuTarget = null; }
+
+// Ordner-Menü (Farbe) — nutzt dasselbe Popup-Element im „Ordner-Modus"
+function openFolderMenu(f, anchor) {
+  chipMenuTarget = null;
+  chipMenu.innerHTML = `
+    <div class="cm-sec">ORDNER „${esc(f.name)}"</div>
+    <div class="cm-colors">
+      ${CHIP_COLORS.map(c => `<span class="cm-color${f.color === c ? ' sel' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}
+      <span class="cm-color cm-none${f.color ? '' : ' sel'}" data-c="" title="Standardfarbe">✕</span>
+    </div>`;
+  chipMenu.onclick = e => {
+    const col = e.target.closest('.cm-color');
+    if (!col) return;
+    if (col.dataset.c) f.color = col.dataset.c; else delete f.color;
+    chipMenu.onclick = null;
+    pushMeta(); closeChipMenu(); refresh();
+  };
+  placeMenu(anchor);
+}
 
 chipMenu.addEventListener('click', e => {
   const name = chipMenuTarget;
   if (!name) return;
   const m = metaOf(name);
+  if (e.target.closest('.cm-rename')) {
+    const nm = prompt(`Anzeigename für ${name} (leer = zurücksetzen):`, m.alias || '');
+    if (nm !== null) {
+      if (nm.trim()) m.alias = nm.trim().slice(0, 40); else delete m.alias;
+      pushMeta();
+    }
+    closeChipMenu(); refresh(); return;
+  }
   const col = e.target.closest('.cm-color');
   if (col) {
     if (col.dataset.c) m.color = col.dataset.c; else delete m.color;
-    saveMeta(); closeChipMenu(); refresh(); return;
+    pushMeta(); closeChipMenu(); refresh(); return;
   }
   if (e.target.closest('.cm-new')) {
     const nm = prompt('Name des neuen Ordners:');
-    if (nm && nm.trim()) { m.folder = createFolder(nm).id; saveMeta(); }
+    if (nm && nm.trim()) { m.folder = createFolder(nm).id; pushMeta(); }
     closeChipMenu(); refresh(); return;
   }
   const fol = e.target.closest('.cm-folder');
   if (fol) {
     if (fol.dataset.f) m.folder = fol.dataset.f; else delete m.folder;
-    saveMeta(); closeChipMenu(); refresh();
+    pushMeta(); closeChipMenu(); refresh();
   }
 });
 addEventListener('mousedown', e => {
@@ -1006,4 +1127,4 @@ setInterval(tick, 1000);
 tick();
 applySettings();
 setInterval(refresh, 4000);
-refresh();
+loadServerMeta().then(refresh); // erst geteilte Meta laden, dann rendern
