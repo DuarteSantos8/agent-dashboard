@@ -79,8 +79,9 @@ function saveMeta() {
 }
 
 // Client-Eingaben strikt filtern: nur bekannte Felder, begrenzte Längen, gültige Werte.
+// <> fliegt raus (Defense-in-Depth gegen HTML-Injection, das Frontend escaped zusätzlich).
 const cleanStr = (v, max) => typeof v === 'string'
-  ? v.replace(/[\x00-\x1f\x7f]/g, '').slice(0, max) : '';
+  ? v.replace(/[\x00-\x1f\x7f<>]/g, '').slice(0, max) : '';
 const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 const ID_RE = /^[\w-]{1,40}$/;
 
@@ -251,6 +252,9 @@ app.get('/api/sessions/:name/capture', async (req, res) => {
   try { res.type('text/plain').send(await tmux(['capture-pane', '-p', '-J', '-S', '-5000', '-t', req.params.name])); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// Fehler (z.B. kaputtes JSON im Body) als knappes JSON statt HTML-Stacktrace beantworten.
+app.use((err, _req, res, _next) => res.status(err.status || 400).json({ error: err.message || 'Bad request' }));
 
 // ---------- WebSocket: Browser-Terminal ↔ tmux attach ----------
 const server = http.createServer(app);

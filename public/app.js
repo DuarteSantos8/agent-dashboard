@@ -435,7 +435,15 @@ function makeChip(s) {
   return chip;
 }
 
+let taskbarSig = ''; // nur neu rendern, wenn sich wirklich etwas geändert hat (kein Hover-Flackern)
 function renderTaskbar(sessions) {
+  const sig = JSON.stringify([
+    sessions.map(s => [s.name, s.cmd, s.attached, Math.floor((Date.now() - s.created) / 60000)]),
+    agentMeta, folders, [...windows.keys()], [...unread],
+  ]);
+  if (sig === taskbarSig) return;
+  taskbarSig = sig;
+  hidePeek();
   sessionList.innerHTML = '';
   const valid = new Set(folders.map(f => f.id));
   const grouped = new Map();  // folderId -> [session]
@@ -1049,7 +1057,11 @@ function openCtxMenu(name, x, y) {
   };
 }
 addEventListener('mousedown', e => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtxMenu(); });
-addEventListener('keydown', e => { if (!ctxMenu.hidden && e.key === 'Escape') closeCtxMenu(); });
+// Capture-Phase: xterm stoppt die Propagation von keydown, wenn das Terminal fokussiert
+// ist — im Capture kommt Escape trotzdem an und schliesst das Menü statt in tmux zu landen.
+addEventListener('keydown', e => {
+  if (!ctxMenu.hidden && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCtxMenu(); }
+}, true);
 
 // ---------- Session-Shortcuts: Strg+Umsch+1…9 ----------
 function focusSessionByIndex(i) {
