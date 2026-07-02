@@ -117,8 +117,8 @@ function openWindow(name) {
   term.attachCustomKeyEventHandler(ev => {
     if (ev.type !== 'keydown' || !ev.ctrlKey || !ev.shiftKey) return true;
     const k = ev.key.toLowerCase();
-    if (k === 'c') { ev.preventDefault(); openCopy(name); return false; }
-    if (k === 'v') { ev.preventDefault(); openPaste(name); return false; }
+    if (k === 'c') { ev.preventDefault(); smartCopy(name); return false; }
+    if (k === 'v') { ev.preventDefault(); smartPaste(name); return false; }
     return true;
   });
 
@@ -168,8 +168,15 @@ function openWindow(name) {
   });
   el.querySelector('.max').addEventListener('click', e => { e.stopPropagation(); toggleMaximize(name); });
   el.querySelector('.detach').addEventListener('click', e => { e.stopPropagation(); closeWindow(name); });
-  el.querySelector('.copy').addEventListener('click', e => { e.stopPropagation(); openCopy(name); });
-  el.querySelector('.paste').addEventListener('click', e => { e.stopPropagation(); openPaste(name); });
+  el.querySelector('.copy').addEventListener('click', e => { e.stopPropagation(); smartCopy(name); });
+  el.querySelector('.paste').addEventListener('click', e => { e.stopPropagation(); smartPaste(name); });
+
+  // Rechtsklick im Terminal → eigenes Kontextmenü (Kopieren/Einfügen/Upload)
+  termEl.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    focusWindow(name);
+    openCtxMenu(name, e.clientX, e.clientY);
+  });
   el.querySelector('.kill').addEventListener('click', e => {
     e.stopPropagation();
     if (confirm(`${name} wirklich BEENDEN? Der Agent wird gekillt.`)) api.kill(name).then(refresh);
@@ -688,18 +695,27 @@ copyModal.innerHTML = `
     </div>
     <textarea id="copy-text" readonly spellcheck="false"></textarea>
     <div class="copy-actions">
-      <span class="dim" id="copy-hint">Text markieren zum Kopieren — oder unten alles.</span>
+      <span class="dim" id="copy-hint">Text markieren zum Kopieren — oder unten alles. (Tipp: Shift+Maus ziehen markiert direkt im Terminal.)</span>
       <button class="btn" id="copy-all">[ ALLES KOPIEREN ]</button>
     </div>
   </div>`;
 document.body.appendChild(copyModal);
 const copyText = copyModal.querySelector('#copy-text');
 
-async function copyToClipboard(text) {
+// In die Zwischenablage schreiben: Clipboard-API (https/localhost), sonst execCommand-Fallback
+// über ein Wegwerf-Textarea (funktioniert auch bei Zugriff über die rohe LAN-IP per http).
+async function writeClipboard(text) {
   try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; } }
-  catch { /* z.B. http (kein Secure-Context) → Fallback */ }
-  copyText.focus(); copyText.select();
-  try { return document.execCommand('copy'); } catch { return false; }
+  catch { /* http (kein Secure-Context) oder verweigert → Fallback */ }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+  document.body.appendChild(ta);
+  ta.focus(); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
 }
 
 async function openCopy(name) {
@@ -715,7 +731,7 @@ async function openCopy(name) {
 function closeCopy() { copyModal.hidden = true; copyTarget = null; }
 
 copyModal.querySelector('#copy-all').addEventListener('click', async () => {
-  const ok = await copyToClipboard(copyText.value);
+  const ok = await writeClipboard(copyText.value);
   const hint = copyModal.querySelector('#copy-hint');
   hint.textContent = ok ? '✓ In die Zwischenablage kopiert.' : '✗ Kopieren blockiert — Text manuell markieren.';
   hint.style.color = ok ? 'var(--green)' : 'var(--red)';
@@ -723,6 +739,103 @@ copyModal.querySelector('#copy-all').addEventListener('click', async () => {
 copyModal.querySelector('#copy-close').addEventListener('click', closeCopy);
 copyModal.addEventListener('mousedown', e => { if (e.target === copyModal) closeCopy(); });
 addEventListener('keydown', e => { if (!copyModal.hidden && e.key === 'Escape') closeCopy(); });
+
+// ---------- Smart-Copy/Paste + Kontextmenü ----------
+// COPY-Button/Strg+Umsch+C: gibt es eine Auswahl (Shift+Maus ziehen), wird sie direkt
+// kopiert — sonst öffnet der Verlaufs-Dialog. PASTE liest die Zwischenablage direkt
+// (Text UND Bilder, wo der Browser es erlaubt) und fällt sonst auf den Dialog zurück.
+function flash(msg, cls = 'ok', ms = 2500) {
+  const t = toast(msg);
+  if (cls) t.classList.add(cls);
+  setTimeout(() => t.remove(), ms);
+  return t;
+}
+
+async function copySelection(name) {
+  const w = windows.get(name);
+  if (!w || !w.term.hasSelection()) return false;
+  const ok = await writeClipboard(w.term.getSelection());
+  if (ok) flash('⧉ Auswahl kopiert');
+  else flash('✗ Kopieren blockiert — COPY-Dialog nutzen', 'err');
+  return ok;
+}
+
+function smartCopy(name) {
+  const w = windows.get(name);
+  if (w && w.term.hasSelection()) { copySelection(name); w.term.clearSelection(); }
+  else openCopy(name);
+}
+
+async function smartPaste(name) {
+  const w = windows.get(name);
+  if (!w) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.read) { // Text und Bilder (https/localhost)
+      const items = await navigator.clipboard.read();
+      for (const it of items) { // Bild in der Zwischenablage → hochladen, Pfad in die Session
+        const img = it.types.find(t => t.startsWith('image/'));
+        if (img) { uploadFiles([namedFile(await it.getType(img))], { sessionName: name }); return; }
+      }
+      for (const it of items) {
+        if (it.types.includes('text/plain')) {
+          const txt = await (await it.getType('text/plain')).text();
+          if (txt) { focusWindow(name); w.term.focus(); w.term.paste(txt); return; }
+        }
+      }
+    } else if (navigator.clipboard && navigator.clipboard.readText) {
+      const txt = await navigator.clipboard.readText();
+      if (txt) { focusWindow(name); w.term.focus(); w.term.paste(txt); return; }
+    }
+  } catch { /* Permission verweigert oder http → Dialog */ }
+  openPaste(name); // Fallback: Dialog (am Handy sowieso der verlässliche Weg)
+}
+
+// Datei-Auswahl für eine Session (Kontextmenü „Datei hochladen“)
+const sessFileInput = document.createElement('input');
+sessFileInput.type = 'file';
+sessFileInput.multiple = true;
+sessFileInput.hidden = true;
+document.body.appendChild(sessFileInput);
+let sessUploadTarget = null;
+function pickUpload(name) { sessUploadTarget = name; sessFileInput.click(); }
+sessFileInput.addEventListener('change', async () => {
+  const files = [...sessFileInput.files];
+  sessFileInput.value = '';
+  if (files.length && sessUploadTarget) await uploadFiles(files, { sessionName: sessUploadTarget });
+});
+
+const ctxMenu = document.createElement('div');
+ctxMenu.id = 'ctx-menu';
+ctxMenu.hidden = true;
+document.body.appendChild(ctxMenu);
+function closeCtxMenu() { ctxMenu.hidden = true; }
+
+function openCtxMenu(name, x, y) {
+  const w = windows.get(name);
+  const hasSel = w && w.term.hasSelection();
+  ctxMenu.innerHTML = `
+    <div class="cm-item${hasSel ? '' : ' off'}" data-a="copysel">⧉ Auswahl kopieren</div>
+    <div class="cm-item" data-a="copyall">⧉ Verlauf kopieren …</div>
+    <div class="cm-item" data-a="paste">⇪ Einfügen</div>
+    <div class="cm-item" data-a="pastedlg">⇪ Einfügen (Dialog) …</div>
+    <div class="cm-item" data-a="upload">📎 Datei hochladen …</div>`;
+  ctxMenu.hidden = false;
+  ctxMenu.style.left = Math.max(6, Math.min(x, innerWidth - ctxMenu.offsetWidth - 6)) + 'px';
+  ctxMenu.style.top = Math.max(6, Math.min(y, innerHeight - ctxMenu.offsetHeight - 6)) + 'px';
+  ctxMenu.onclick = e => {
+    const item = e.target.closest('.cm-item:not(.off)');
+    closeCtxMenu();
+    if (!item) return;
+    const a = item.dataset.a;
+    if (a === 'copysel') copySelection(name);
+    else if (a === 'copyall') openCopy(name);
+    else if (a === 'paste') smartPaste(name);
+    else if (a === 'pastedlg') openPaste(name);
+    else if (a === 'upload') pickUpload(name);
+  };
+}
+addEventListener('mousedown', e => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtxMenu(); });
+addEventListener('keydown', e => { if (!ctxMenu.hidden && e.key === 'Escape') closeCtxMenu(); });
 
 // ---------- Aktionen + Uhr ----------
 document.getElementById('btn-new-shell').addEventListener('click', async () => {

@@ -194,6 +194,20 @@ body { display: flex; flex-direction: column; }
 .cm-folder.sel { color: var(--amber); }
 .cm-folder.cm-new { color: var(--green-dim); border-top: 1px solid var(--green-faint); margin-top: 2px; }
 
+/* ---- Terminal-Kontextmenü (Rechtsklick) ---- */
+#ctx-menu {
+  position: fixed; z-index: 9600;
+  min-width: 190px; padding: 4px;
+  background: var(--panel); border: 1px solid var(--green);
+  box-shadow: 0 0 24px rgba(0,0,0,0.9), 0 0 14px var(--green-faint);
+  font-size: 12px;
+}
+#ctx-menu[hidden] { display: none; }
+.cm-item { padding: 6px 8px; cursor: pointer; white-space: nowrap; }
+.cm-item:hover { background: rgba(57,255,110,0.12); }
+.cm-item.off { color: var(--green-dim); opacity: 0.6; cursor: default; }
+.cm-item.off:hover { background: none; }
+
 /* ============ Upload: Drop-Highlight + Toasts ============ */
 .win.dropping { border-color: var(--amber); box-shadow: 0 0 24px rgba(255,179,71,0.45); }
 .win.dropping .win-title { background: linear-gradient(180deg, #2a2110, #100c05); }
