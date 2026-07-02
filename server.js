@@ -13,6 +13,7 @@ const pty = require('node-pty');
 const PORT = Number(process.env.PORT) || 7700;
 const UPLOAD_DIR = process.env.UPLOAD_DIR || '/root/uploads';
 const TMUX_SOCKET = process.env.TMUX_SOCKET || 'agentconsole';
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PREFIX = 'agent-';
 const NAME_RE = /^agent-\d+$/;
 
@@ -56,10 +57,62 @@ async function applyOptions() { // CMD-Look: keine tmux-Statusbar, viel Scrollba
   await tmux(['set-option', '-g', 'mouse', 'on']);
 }
 
+// ---------- Meta-Store: Farben/Namen/Ordner der Agents, geteilt über alle Geräte ----------
+// Früher lag das in localStorage (pro Browser) — jetzt serverseitig als JSON-Datei, damit
+// Handy und Desktop dieselben Farben/Ordner sehen. Schreiben ist atomar (tmp + rename).
+const META_FILE = path.join(DATA_DIR, 'meta.json');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+function loadMeta() {
+  try {
+    const m = JSON.parse(fs.readFileSync(META_FILE, 'utf8'));
+    if (m && typeof m === 'object') return { agents: m.agents || {}, folders: m.folders || [] };
+  } catch { /* fehlt oder kaputt → frisch */ }
+  return { agents: {}, folders: [] };
+}
+let meta = loadMeta();
+
+function saveMeta() {
+  const tmp = META_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(meta, null, 2));
+  fs.renameSync(tmp, META_FILE);
+}
+
+// Client-Eingaben strikt filtern: nur bekannte Felder, begrenzte Längen, gültige Werte.
+const cleanStr = (v, max) => typeof v === 'string'
+  ? v.replace(/[\x00-\x1f\x7f]/g, '').slice(0, max) : '';
+const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const ID_RE = /^[\w-]{1,40}$/;
+
+function sanitizeMeta(body) {
+  const out = { agents: {}, folders: [] };
+  if (!body || typeof body !== 'object') return out;
+  const agents = (body.agents && typeof body.agents === 'object') ? body.agents : {};
+  for (const [name, v] of Object.entries(agents)) {
+    if (!NAME_RE.test(name) || !v || typeof v !== 'object') continue;
+    const a = {};
+    if (COLOR_RE.test(v.color || '')) a.color = v.color;
+    if (ID_RE.test(v.folder || '')) a.folder = v.folder;
+    const alias = cleanStr(v.alias, 40).trim();
+    if (alias) a.alias = alias;
+    if (Object.keys(a).length) out.agents[name] = a;
+  }
+  const folders = Array.isArray(body.folders) ? body.folders.slice(0, 100) : [];
+  for (const f of folders) {
+    if (!f || typeof f !== 'object' || !ID_RE.test(f.id || '')) continue;
+    const name = cleanStr(f.name, 40).trim();
+    if (!name) continue;
+    const folder = { id: f.id, name };
+    if (COLOR_RE.test(f.color || '')) folder.color = f.color;
+    out.folders.push(folder);
+  }
+  return out;
+}
+
 // ---------- HTTP-API ----------
 const app = express();
 app.use((req, res, next) => ipAllowed(req.socket.remoteAddress) ? next() : res.status(403).send('VPN only.'));
-app.use(express.json());
+app.use(express.json({ limit: '256kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/vendor/xterm', express.static(path.join(__dirname, 'node_modules/@xterm/xterm')));
 app.use('/vendor/addon-fit', express.static(path.join(__dirname, 'node_modules/@xterm/addon-fit')));
@@ -78,13 +131,24 @@ app.post('/api/sessions', async (req, res) => {
     await applyOptions();
     if (req.body && req.body.mode === 'claude') // Claude im Shell starten — endet claude, bleibt die Shell
       await tmux(['send-keys', '-t', name, 'claude', 'Enter']);
+    if (meta.agents[name]) { delete meta.agents[name]; saveMeta(); } // frischer Agent erbt keine alte Farbe
     res.json({ name });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.delete('/api/sessions/:name', async (req, res) => {
   if (!NAME_RE.test(req.params.name)) return res.status(400).json({ error: 'bad name' });
-  try { await tmux(['kill-session', '-t', req.params.name]); res.json({ ok: true }); }
+  try {
+    await tmux(['kill-session', '-t', req.params.name]);
+    if (meta.agents[req.params.name]) { delete meta.agents[req.params.name]; saveMeta(); }
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Meta lesen/schreiben (ganzer Datensatz, last-write-wins — für ein Heimnetz völlig ok).
+app.get('/api/meta', (_req, res) => res.json(meta));
+app.put('/api/meta', (req, res) => {
+  try { meta = sanitizeMeta(req.body); saveMeta(); res.json({ ok: true }); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -95,7 +159,7 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 function resolveSafe(rel = '') {
   const full = path.resolve(UPLOAD_DIR, '.' + path.sep + String(rel));
   if (full !== UPLOAD_DIR && !full.startsWith(UPLOAD_DIR + path.sep))
-    throw new Error('Pfad ausserhalb /root/uploads');
+    throw new Error('Pfad ausserhalb ' + UPLOAD_DIR);
   return full;
 }
 const sanitizeName = n => path.basename(String(n || ''))
@@ -122,6 +186,29 @@ app.post('/api/files/mkdir', (req, res) => {
     fs.mkdirSync(target); // wirft, wenn schon vorhanden → klare Fehlermeldung
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.code === 'EEXIST' ? 'Existiert bereits' : e.message }); }
+});
+
+// Datei/Ordner umbenennen (bleibt im selben Verzeichnis).
+app.post('/api/files/rename', (req, res) => {
+  try {
+    const from = resolveSafe(req.body && req.body.path);
+    if (from === UPLOAD_DIR) return res.status(400).json({ error: 'Wurzel nicht umbenennbar' });
+    const name = sanitizeName(req.body && req.body.name);
+    if (!name) return res.status(400).json({ error: 'Name fehlt' });
+    const to = path.join(path.dirname(from), name);
+    if (to !== from && fs.existsSync(to)) return res.status(400).json({ error: 'Existiert bereits' });
+    fs.renameSync(from, to);
+    res.json({ ok: true, name });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// Datei herunterladen (nur Dateien — Ordner haben keinen sinnvollen Stream).
+app.get('/api/files/download', (req, res) => {
+  try {
+    const target = resolveSafe(req.query.path);
+    if (fs.statSync(target).isDirectory()) return res.status(400).json({ error: 'Ordner nicht herunterladbar' });
+    res.download(target);
+  } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 // Datei oder Ordner (rekursiv) löschen. UPLOAD_DIR selbst ist tabu.
