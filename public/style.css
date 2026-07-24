@@ -1,4 +1,4 @@
-/* ============ AGENT CONSOLE — CRT/CMD-Ästhetik ============ */
+/* ============ AGENTDECK — CRT/CMD-Ästhetik ============ */
 /* Alles hängt an EINER Akzentfarbe (--accent, per Einstellungen änderbar) —
    Dim-/Faint-/Panel-Töne werden per color-mix daraus abgeleitet. */
 :root {
@@ -229,20 +229,6 @@ body.no-glow * { text-shadow: none !important; }
 .cm-folder.sel { color: var(--amber); }
 .cm-folder.cm-new { color: var(--green-dim); border-top: 1px solid var(--green-faint); margin-top: 2px; }
 
-/* ---- Terminal-Kontextmenü (Rechtsklick) ---- */
-#ctx-menu {
-  position: fixed; z-index: 9600;
-  min-width: 190px; padding: 4px;
-  background: var(--panel); border: 1px solid var(--green);
-  box-shadow: 0 0 24px rgba(0,0,0,0.9), 0 0 14px var(--green-faint);
-  font-size: 12px;
-}
-#ctx-menu[hidden] { display: none; }
-.cm-item { padding: 6px 8px; cursor: pointer; white-space: nowrap; }
-.cm-item:hover { background: var(--hl); }
-.cm-item.off { color: var(--green-dim); opacity: 0.6; cursor: default; }
-.cm-item.off:hover { background: none; }
-
 /* ============ Upload: Drop-Highlight + Toasts ============ */
 .win.dropping { border-color: var(--amber); box-shadow: 0 0 24px rgba(255,179,71,0.45); }
 .win.dropping .win-title { background: linear-gradient(180deg, #2a2110, #100c05); }
@@ -261,7 +247,7 @@ body.no-glow * { text-shadow: none !important; }
 .toast.ok { border-color: var(--green); }
 .toast.err { border-color: var(--red); color: var(--red); }
 
-/* ============ Paste-/Copy-Dialog (iPhone-Einfügen / Kopieren) ============ */
+/* ============ Paste-/Copy-Dialog (Touch: Einfügen + Bild/Datei, Kopieren) ============ */
 #paste-modal, #copy-modal {
   position: fixed; inset: 0; z-index: 9500;
   background: rgba(2, 5, 2, 0.8);
@@ -291,7 +277,6 @@ body.no-glow * { text-shadow: none !important; }
   padding: 10px;
   text-shadow: 0 0 6px var(--green-faint);
 }
-#copy-text { white-space: pre; overflow: auto; }  /* Terminal-Layout erhalten, nicht umbrechen */
 .paste-actions, .copy-actions {
   display: flex; align-items: center; gap: 12px;
   padding: 8px 10px; border-top: 1px solid var(--green-faint);
@@ -299,6 +284,7 @@ body.no-glow * { text-shadow: none !important; }
 .paste-enter { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--green-dim); cursor: pointer; }
 .paste-enter input { accent-color: var(--green); width: 16px; height: 16px; }
 .paste-attach { font-size: 12px; padding: 5px 8px; cursor: pointer; }
+#copy-text { white-space: pre; overflow: auto; }  /* Terminal-Layout erhalten, nicht umbrechen */
 #copy-hint { flex: 1; font-size: 12px; }
 #paste-send, #copy-all { font-size: 14px; margin-left: auto; }
 

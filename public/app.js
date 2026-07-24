@@ -1,4 +1,4 @@
-/* agent-console Frontend — Fenster-Manager + xterm.js ↔ WebSocket ↔ tmux */
+/* AgentDeck Frontend — Fenster-Manager + xterm.js ↔ WebSocket ↔ tmux */
 'use strict';
 
 const desktop = document.getElementById('desktop');
@@ -23,6 +23,12 @@ const GEO_KEY = 'ac_win_geo';     // { "agent-1": { l, t, w, h, max } }
 let winGeo = loadJSON(GEO_KEY, {});
 let geoTimer = null;
 const isPhone = () => matchMedia('(max-width: 640px)').matches;
+// Reines Touch-Gerät (Handy/Tablet): kein Hover, kein Rechts-/Mittelklick, keine
+// Strg-Taste — dort braucht Einfügen den Dialog statt der Terminal-Gesten.
+const isTouch = () => matchMedia('(hover: none) and (pointer: coarse)').matches;
+// Gleiche Erkennung wie xterm intern (Common/Platform) — davon hängt ab, welcher Modifier
+// dort die Auswahl erzwingt: Mac alt, sonst Shift.
+const IS_MAC = ['Macintosh', 'MacIntel', 'MacPPC', 'Mac68K'].includes(navigator.platform);
 
 function saveWinGeo(name, el) {
   if (isPhone()) return; // am Handy ist alles Vollbild — nichts zu merken
@@ -114,7 +120,7 @@ const SET_KEY = 'ac_settings';
 const DEFAULT_SETTINGS = {
   accent: '#39ff6e', font: 'cascadia', fontSize: 14,
   cursorStyle: 'block', cursorBlink: true,
-  crt: true, glow: true, copyOnSelect: false,
+  crt: true, glow: true,
 };
 let settings = { ...DEFAULT_SETTINGS, ...loadJSON(SET_KEY, {}) };
 
@@ -212,8 +218,8 @@ function openWindow(name) {
       <span class="led"></span>
       <span class="t-name">${esc(winTitle(name))}</span>
       <span class="t-cmd"></span>
-      <button class="win-btn copy" title="Terminal-Inhalt kopieren (Strg+Umsch+C) — kopiert die Auswahl, sonst den Verlauf">COPY</button>
-      <button class="win-btn paste" title="Text oder Bild einfügen (Strg+Umsch+V) — am Handy hier statt ins Terminal">PASTE</button>
+      ${isTouch() ? '<button class="win-btn copy" title="Terminal-Inhalt kopieren">⧉</button>' : ''}
+      ${isTouch() ? '<button class="win-btn paste" title="Einfügen / Bild / Datei — auch: lange auf das Terminal drücken">⇪</button>' : ''}
       <button class="win-btn max" title="Maximieren / Wiederherstellen (auch: Doppelklick auf die Titelleiste)">▢</button>
       <button class="win-btn kill" title="Session BEENDEN (Agent wird gekillt)">KILL</button>
       <button class="win-btn detach" title="Fenster schliessen — Session läuft weiter">✕</button>
@@ -226,6 +232,9 @@ function openWindow(name) {
     fontFamily: fontStack(), fontSize: settings.fontSize, theme: xtermTheme(),
     cursorStyle: settings.cursorStyle, cursorBlink: settings.cursorBlink,
     scrollback: 0, // Scrollback macht tmux (Maus-Wheel)
+    // Auf dem Mac lässt xterm die Auswahl nur mit alt+Klick durch — und NUR wenn diese
+    // Option an ist (Default false). Ohne sie greift das Zug-Abfangen unten dort nicht.
+    macOptionClickForcesSelection: true,
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -247,14 +256,27 @@ function openWindow(name) {
   ws.onclose = ev => onDisconnect(name, ev);
   term.onData(d => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'i', d })); });
 
-  // Terminal-Copy/Paste-Shortcuts. Strg+Umsch+C/V (nicht Strg+C — das bleibt SIGINT).
+  // Copy/Paste wie ein echtes Terminal. Strg+C bleibt IMMER SIGINT (nie abgefangen) —
+  // Cmd+C auf dem Mac ist dagegen frei und kopiert, wie man es dort gewohnt ist.
   term.attachCustomKeyEventHandler(ev => {
-    if (ev.type !== 'keydown' || !ev.ctrlKey || !ev.shiftKey) return true;
+    if (ev.type !== 'keydown') return true;
     const k = ev.key.toLowerCase();
-    if (k === 'c') { ev.preventDefault(); smartCopy(name); return false; }
-    if (k === 'v') { ev.preventDefault(); smartPaste(name); return false; }
-    const d = /^Digit([1-9])$/.exec(ev.code); // Strg+Umsch+1…9: Session wechseln
-    if (d) { ev.preventDefault(); focusSessionByIndex(Number(d[1]) - 1); return false; }
+    if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      // Cmd+C: nur mit Auswahl abfangen — ohne Auswahl soll die Taste normal durchlaufen.
+      // Cmd+V lassen wir nativ: xterm hängt selbst am paste-Event (respektiert Bracketed-Paste).
+      if (k === 'c' && term.hasSelection()) { ev.preventDefault(); copySelection(name); return false; }
+      return true;
+    }
+    if (ev.ctrlKey && ev.shiftKey) {
+      const d = /^Digit([1-9])$/.exec(ev.code); // Strg+Umsch+1…9: Session wechseln
+      if (d) { ev.preventDefault(); focusSessionByIndex(Number(d[1]) - 1); return false; }
+      if (k === 'c') { ev.preventDefault(); copySelection(name); return false; } // Auswahl kopieren
+      if (k === 'v') return true; // nativer Browser-Paste (funktioniert auch über http) → xterm fügt ein
+    }
+    // Strg+V: einfügen wie erwartet. Ohne Abfangen wäre es nur ^V (quoted-insert).
+    if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && k === 'v') {
+      ev.preventDefault(); smartPaste(name); return false;
+    }
     return true;
   });
 
@@ -272,20 +294,30 @@ function openWindow(name) {
   const termEl = el.querySelector('.win-term');
   let touchY = null, accum = 0;
   const wheel = up => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'i', d: `\x1b[<${up ? 64 : 65};1;1M` })); };
+  // Langes Drücken (ohne zu wischen) öffnet den Paste-Dialog — das Touch-Pendant zum Rechtsklick.
+  let lpTimer = null, lpX = 0, lpY = 0;
+  const cancelLongPress = () => { clearTimeout(lpTimer); lpTimer = null; };
   termEl.addEventListener('touchstart', e => {
-    if (e.touches.length !== 1) return;
+    if (e.touches.length !== 1) { cancelLongPress(); return; }
     touchY = e.touches[0].clientY; accum = 0;
+    lpX = e.touches[0].clientX; lpY = e.touches[0].clientY;
+    cancelLongPress();
+    lpTimer = setTimeout(() => { lpTimer = null; openPaste(name); }, 550);
   }, { passive: true });
   termEl.addEventListener('touchmove', e => {
     if (touchY === null || e.touches.length !== 1) return;
-    const y = e.touches[0].clientY, cell = (termEl.clientHeight / term.rows) || 18;
+    const t0 = e.touches[0];
+    if (lpTimer && (Math.abs(t0.clientX - lpX) > 10 || Math.abs(t0.clientY - lpY) > 10))
+      cancelLongPress();                                // gewischt statt gedrückt → kein Dialog
+    const y = t0.clientY, cell = (termEl.clientHeight / term.rows) || 18;
     accum += y - touchY; touchY = y;                    // Finger runter = positiv
     while (Math.abs(accum) >= cell) {                   // pro Zellenhöhe ein Wheel-Tick
       const up = accum > 0; accum += up ? -cell : cell; // runter wischen = zurück (wheel up)
       wheel(up);
     }
   }, { passive: true });
-  termEl.addEventListener('touchend', () => { touchY = null; }, { passive: true });
+  termEl.addEventListener('touchend', () => { touchY = null; cancelLongPress(); }, { passive: true });
+  termEl.addEventListener('touchcancel', () => { touchY = null; cancelLongPress(); }, { passive: true });
 
   // Drag&Drop: Datei aufs Fenster → Upload nach /root/uploads, Pfad in die Session tippen
   el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dropping'); });
@@ -304,21 +336,67 @@ function openWindow(name) {
   });
   el.querySelector('.max').addEventListener('click', e => { e.stopPropagation(); toggleMaximize(name); });
   el.querySelector('.detach').addEventListener('click', e => { e.stopPropagation(); closeWindow(name); });
-  el.querySelector('.copy').addEventListener('click', e => { e.stopPropagation(); smartCopy(name); });
-  el.querySelector('.paste').addEventListener('click', e => { e.stopPropagation(); smartPaste(name); });
+  el.querySelector('.paste')?.addEventListener('click', e => { e.stopPropagation(); openPaste(name); }); // nur Touch
+  el.querySelector('.copy')?.addEventListener('click', e => { e.stopPropagation(); openCopy(name); });   // nur Touch
 
-  // Rechtsklick im Terminal → eigenes Kontextmenü (Kopieren/Einfügen/Upload)
-  termEl.addEventListener('contextmenu', e => {
-    e.preventDefault();
-    focusWindow(name);
-    openCtxMenu(name, e.clientX, e.clientY);
-  });
+  // Rechtsklick UND Mittelklick fügen ein — wie in einem echten Terminal (kein Menü).
+  termEl.addEventListener('contextmenu', e => { e.preventDefault(); focusWindow(name); smartPaste(name); });
+  termEl.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); }); // Auto-Scroll unterdrücken
+  termEl.addEventListener('auxclick', e => { if (e.button === 1) { e.preventDefault(); focusWindow(name); smartPaste(name); } });
 
-  // Copy-on-Select (Einstellung): Maus loslassen mit Auswahl → sofort kopieren
-  termEl.addEventListener('mouseup', () => {
-    if (settings.copyOnSelect)
-      setTimeout(() => { if (term.hasSelection()) copySelection(name); }, 0);
-  });
+  // ---- Markieren mit der Maus ----
+  // tmux läuft mit "mouse on", darum reicht xterm Mausereignisse an tmux weiter statt selbst
+  // zu markieren — und tmux' eigene Auswahl landet nur im tmux-Puffer, nie in der
+  // Zwischenablage. Also unterscheiden wir hier selbst: ein ZUG (Maus bewegt sich bei
+  // gedrückter linker Taste) wird xterm als Shift-Zug nachgereicht, denn nur der erzwingt
+  // dessen eigene Auswahl (shouldForceSelection). Ein reiner KLICK ohne Bewegung geht
+  // unverändert an tmux — Pane wählen und Klicks in TUIs bleiben also erhalten.
+  const forceMod = IS_MAC ? { altKey: true } : { shiftKey: true };
+  const replay = (src, type, extra = {}) => {
+    const ev = new MouseEvent(type, {
+      bubbles: true, cancelable: true, view: window,
+      clientX: src.clientX, clientY: src.clientY, screenX: src.screenX, screenY: src.screenY,
+      button: 0, buttons: type === 'mouseup' ? 0 : 1, detail: src.detail, ...extra,
+    });
+    ev.replayed = true; // damit unser eigener Handler ihn durchlässt
+    src.target.dispatchEvent(ev);
+  };
+  let pendDown = null, dragging = false;
+  const onMoveSel = e => {
+    if (!pendDown || dragging) return;
+    if (Math.abs(e.clientX - pendDown.clientX) < 4 && Math.abs(e.clientY - pendDown.clientY) < 4) return;
+    dragging = true;
+    replay(pendDown, 'mousedown', forceMod); // ab hier markiert xterm selbst und hört dafür
+    term.focus();                            // am Document auf die echten Maus-Events
+  };
+  // Kopiert wird immer erst im nächsten Tick: beim Ziehen läuft dieser Handler (Capture am
+  // window) noch VOR dem Document-Handler von xterm, der die Auswahl abschliesst.
+  const copyAfterUp = () => setTimeout(() => { if (term.hasSelection()) copySelection(name); }, 0);
+  const onUpSel = () => {
+    removeEventListener('mousemove', onMoveSel, true);
+    removeEventListener('mouseup', onUpSel, true);
+    const down = pendDown;
+    pendDown = null;
+    if (!down) { copyAfterUp(); return; }         // Shift-Zug: xterm hat selbst markiert
+    if (dragging) { dragging = false; copyAfterUp(); return; }
+    replay(down, 'mousedown');                    // Klick ohne Bewegung → unverändert an tmux
+    replay(down, 'mouseup');
+    term.focus();
+  };
+  termEl.addEventListener('mousedown', e => {
+    if (e.replayed || e.button !== 0) return;
+    dragging = false;
+    if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) { // xterm markiert selbst — nur zuschauen
+      pendDown = null;
+      addEventListener('mouseup', onUpSel, true);
+      return;
+    }
+    e.preventDefault(); e.stopPropagation(); // zurückhalten, bis klar ist: Klick oder Zug?
+    focusWindow(name);                       // macht sonst der Bubble-Handler am Fenster
+    pendDown = e;
+    addEventListener('mousemove', onMoveSel, true);
+    addEventListener('mouseup', onUpSel, true);
+  }, true);
   el.querySelector('.kill').addEventListener('click', e => {
     e.stopPropagation();
     if (confirm(`${name} wirklich BEENDEN? Der Agent wird gekillt.`))
@@ -866,11 +944,13 @@ fmModal.querySelector('.fm-box').addEventListener('drop', async e => {
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => e.preventDefault());
 
-// ---------- Paste-Dialog (iPhone: hier einfügen → in die Session schreiben) ----------
-// Ein rohes Terminal-Canvas nimmt am Handy keinen Zwischenablage-Inhalt an. Darum
-// fügt man hier in ein <textarea> ein (iOS: lange drücken → Einfügen) und schickt es
-// per term.paste() in die Session — das respektiert den Bracketed-Paste-Modus der App,
-// d.h. mehrzeilige Prompts landen in Claude als EIN Block statt Zeile-für-Zeile-Enter.
+// ---------- Paste-Dialog — der Touch-Weg (Handy/Tablet) ----------
+// Am Desktop ist Einfügen terminal-nativ (Strg+V / Rechtsklick / Mittelklick). Auf Touch
+// gibt es davon nichts: ein rohes Terminal-Canvas nimmt dort keinen Zwischenablage-Inhalt
+// an. Darum öffnet langes Drücken (oder der ⇪-Knopf) dieses <textarea> — dort einfügen
+// (lange drücken → Einfügen) und per term.paste() in die Session schicken. Das respektiert
+// den Bracketed-Paste-Modus, d.h. mehrzeilige Prompts landen in Claude als EIN Block statt
+// Zeile-für-Zeile-Enter. 📎 hängt Kamera/Galerie/Datei an — hochladen, Pfad in die Session.
 let pasteTarget = null;
 const pasteModal = document.createElement('div');
 pasteModal.id = 'paste-modal';
@@ -881,10 +961,10 @@ pasteModal.innerHTML = `
       <span>⇪ EINFÜGEN → <span id="paste-target"></span></span>
       <button class="win-btn" id="paste-close" title="Abbrechen">✕</button>
     </div>
-    <textarea id="paste-text" placeholder="Hier Text einfügen (lange drücken → Einfügen) oder tippen. Bild einfügen (Strg+V) lädt es hoch und tippt den Pfad in die Session."
+    <textarea id="paste-text" placeholder="Hier Text einfügen (lange drücken → Einfügen) oder tippen. Über 📎 lädst du ein Bild oder eine Datei hoch — der Pfad landet in der Session."
       spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
     <div class="paste-actions">
-      <label class="btn paste-attach" title="Bild oder Datei anhängen (Handy: Kamera/Galerie) — wird hochgeladen, Pfad landet in der Session">📎 BILD/DATEI<input type="file" id="paste-file" multiple hidden></label>
+      <label class="btn paste-attach" title="Bild oder Datei anhängen (Kamera/Galerie) — wird hochgeladen, Pfad landet in der Session">📎 BILD/DATEI<input type="file" id="paste-file" multiple hidden></label>
       <label class="paste-enter"><input type="checkbox" id="paste-enter"> + Enter</label>
       <button class="btn" id="paste-send">[ EINFÜGEN ]</button>
     </div>
@@ -893,15 +973,18 @@ document.body.appendChild(pasteModal);
 const pasteText = pasteModal.querySelector('#paste-text');
 const pasteFile = pasteModal.querySelector('#paste-file');
 
-// Handy/Datei-Anhang aus dem Paste-Dialog: hochladen → Pfad in die Ziel-Session tippen.
+// Datei-Anhang aus dem Dialog: hochladen → Pfad in die Ziel-Session tippen.
 pasteFile.addEventListener('change', async () => {
   const files = [...pasteFile.files];
   pasteFile.value = '';
-  if (files.length && pasteTarget) await uploadFiles(files, { sessionName: pasteTarget });
+  if (files.length && pasteTarget) {
+    const target = pasteTarget;
+    closePaste();
+    await uploadFiles(files, { sessionName: target });
+  }
 });
 
-// Bild direkt in das Textfeld einfügen (Desktop: Strg+V eines kopierten Bildes) →
-// hochladen statt als Text; reiner Text läuft normal weiter ins <textarea>.
+// Bild direkt ins Textfeld einfügen → hochladen statt als Text; reiner Text läuft normal weiter.
 pasteText.addEventListener('paste', e => {
   const imgs = imagesFromClipboard(e.clipboardData);
   if (imgs.length && pasteTarget) { e.preventDefault(); uploadFiles(imgs, { sessionName: pasteTarget }); }
@@ -909,6 +992,7 @@ pasteText.addEventListener('paste', e => {
 
 function openPaste(name) {
   pasteTarget = name;
+  focusWindow(name);
   pasteModal.querySelector('#paste-target').textContent = name.toUpperCase();
   pasteText.value = '';
   pasteModal.querySelector('#paste-enter').checked = false;
@@ -943,31 +1027,11 @@ pasteModal.querySelector('#paste-close').addEventListener('click', closePaste);
 pasteModal.addEventListener('mousedown', e => { if (e.target === pasteModal) closePaste(); }); // Klick auf Backdrop
 addEventListener('keydown', e => { if (!pasteModal.hidden && e.key === 'Escape') closePaste(); });
 
-// ---------- Bild einfügen: global (Strg+V auf dem Desktop, egal wo der Fokus ist) ----------
-// Aus der Zwischenablage die Bild-/Datei-Elemente ziehen (kind === 'file').
-function imagesFromClipboard(dt) {
-  const out = [];
-  if (dt && dt.items) for (const it of dt.items) if (it.kind === 'file') { const f = it.getAsFile(); if (f) out.push(f); }
-  return out;
-}
-
-// Kopiert man am Computer ein Bild und drückt Strg+V, wird es in die aktuell fokussierte
-// (oder im Paste-Dialog gewählte) Session hochgeladen und der Pfad getippt. Reiner Text
-// bleibt unangetastet — den behandelt xterm bzw. das Paste-Textfeld selbst.
-addEventListener('paste', e => {
-  if (e.target === pasteText) return; // im Paste-Textfeld erledigt das dessen eigener Handler
-  const imgs = imagesFromClipboard(e.clipboardData);
-  if (!imgs.length) return;
-  const target = (!pasteModal.hidden && pasteTarget) || focusedName;
-  if (!target) { toast('✗ Kein Fenster im Fokus — erst Terminal anklicken').classList.add('err'); return; }
-  e.preventDefault();
-  uploadFiles(imgs, { sessionName: target });
-});
-
-// ---------- Copy-Dialog: Terminal-Inhalt markieren / kopieren (Desktop + Handy) ----------
-// tmux läuft mit "mouse on", darum kann man im Browser-Terminal nicht per Drag markieren
-// (das scrollt tmux). Stattdessen holen wir den Verlauf per capture-pane in ein readonly-
-// <textarea> — dort markiert man Teile oder kopiert alles (Clipboard-API, Fallback execCommand).
+// ---------- Copy-Dialog — der Touch-Weg (Handy/Tablet) ----------
+// Am Desktop markiert man direkt im Terminal (Ziehen) und es wird sofort kopiert. Auf Touch
+// geht das nicht: es gibt keinen Maus-Zug, und tmux (mouse on) frisst Wischgesten fürs
+// Scrollen. Darum holen wir den Verlauf per capture-pane in ein readonly-<textarea> — dort
+// markiert man Teile von Hand oder kopiert mit einem Tipp alles.
 let copyTarget = null;
 const copyModal = document.createElement('div');
 copyModal.id = 'copy-modal';
@@ -980,12 +1044,55 @@ copyModal.innerHTML = `
     </div>
     <textarea id="copy-text" readonly spellcheck="false"></textarea>
     <div class="copy-actions">
-      <span class="dim" id="copy-hint">Text markieren zum Kopieren — oder unten alles. (Tipp: Shift+Maus ziehen markiert direkt im Terminal.)</span>
+      <span class="dim" id="copy-hint">Text lange drücken zum Markieren — oder unten alles kopieren.</span>
       <button class="btn" id="copy-all">[ ALLES KOPIEREN ]</button>
     </div>
   </div>`;
 document.body.appendChild(copyModal);
 const copyText = copyModal.querySelector('#copy-text');
+
+async function openCopy(name) {
+  copyTarget = name;
+  focusWindow(name);
+  copyModal.querySelector('#copy-target').textContent = name.toUpperCase();
+  copyText.value = '… wird geladen …';
+  copyModal.hidden = false;
+  let txt = '';
+  try { txt = await api.capture(name); } catch { copyText.value = '✗ Konnte Inhalt nicht laden.'; return; }
+  if (copyTarget !== name) return;                   // inzwischen umgeschaltet/geschlossen
+  copyText.value = txt.replace(/\n+$/, '') + '\n';   // trailing Leerzeilen weg
+  copyText.scrollTop = copyText.scrollHeight;        // ans Ende (aktuellste Zeile)
+}
+function closeCopy() { copyModal.hidden = true; copyTarget = null; }
+
+copyModal.querySelector('#copy-all').addEventListener('click', async () => {
+  const ok = await writeClipboard(copyText.value);
+  const hint = copyModal.querySelector('#copy-hint');
+  hint.textContent = ok ? '✓ In die Zwischenablage kopiert.' : '✗ Kopieren blockiert — Text von Hand markieren.';
+  hint.style.color = ok ? 'var(--green)' : 'var(--red)';
+});
+copyModal.querySelector('#copy-close').addEventListener('click', closeCopy);
+copyModal.addEventListener('mousedown', e => { if (e.target === copyModal) closeCopy(); });
+addEventListener('keydown', e => { if (!copyModal.hidden && e.key === 'Escape') closeCopy(); });
+
+// ---------- Bild aus der Zwischenablage einfügen (global) ----------
+// Kopiert man am Computer ein Bild und drückt Strg+V (oder Strg+Umsch+V), wird es in die
+// fokussierte Session hochgeladen und der Pfad getippt. Reiner Text bleibt unangetastet —
+// den fügt xterm bzw. smartPaste() direkt ein.
+function imagesFromClipboard(dt) {
+  const out = [];
+  if (dt && dt.items) for (const it of dt.items) if (it.kind === 'file') { const f = it.getAsFile(); if (f) out.push(f); }
+  return out;
+}
+addEventListener('paste', e => {
+  if (e.target === pasteText) return; // im Paste-Textfeld erledigt das dessen eigener Handler
+  const imgs = imagesFromClipboard(e.clipboardData);
+  if (!imgs.length) return;
+  const target = (!pasteModal.hidden && pasteTarget) || focusedName;
+  if (!target) { toast('✗ Kein Fenster im Fokus — erst Terminal anklicken').classList.add('err'); return; }
+  e.preventDefault();
+  uploadFiles(imgs, { sessionName: target });
+});
 
 // In die Zwischenablage schreiben: Clipboard-API (https/localhost), sonst execCommand-Fallback
 // über ein Wegwerf-Textarea (funktioniert auch bei Zugriff über die rohe LAN-IP per http).
@@ -1003,32 +1110,10 @@ async function writeClipboard(text) {
   return ok;
 }
 
-async function openCopy(name) {
-  copyTarget = name;
-  copyModal.querySelector('#copy-target').textContent = name.toUpperCase();
-  copyText.value = '… wird geladen …';
-  copyModal.hidden = false;
-  let txt = '';
-  try { txt = await api.capture(name); } catch { copyText.value = '✗ Konnte Inhalt nicht laden.'; return; }
-  copyText.value = txt.replace(/\n+$/, '') + '\n';   // trailing Leerzeilen weg
-  copyText.scrollTop = copyText.scrollHeight;         // ans Ende (aktuellste Zeile)
-}
-function closeCopy() { copyModal.hidden = true; copyTarget = null; }
-
-copyModal.querySelector('#copy-all').addEventListener('click', async () => {
-  const ok = await writeClipboard(copyText.value);
-  const hint = copyModal.querySelector('#copy-hint');
-  hint.textContent = ok ? '✓ In die Zwischenablage kopiert.' : '✗ Kopieren blockiert — Text manuell markieren.';
-  hint.style.color = ok ? 'var(--green)' : 'var(--red)';
-});
-copyModal.querySelector('#copy-close').addEventListener('click', closeCopy);
-copyModal.addEventListener('mousedown', e => { if (e.target === copyModal) closeCopy(); });
-addEventListener('keydown', e => { if (!copyModal.hidden && e.key === 'Escape') closeCopy(); });
-
-// ---------- Smart-Copy/Paste + Kontextmenü ----------
-// COPY-Button/Strg+Umsch+C: gibt es eine Auswahl (Shift+Maus ziehen), wird sie direkt
-// kopiert — sonst öffnet der Verlaufs-Dialog. PASTE liest die Zwischenablage direkt
-// (Text UND Bilder, wo der Browser es erlaubt) und fällt sonst auf den Dialog zurück.
+// ---------- Copy/Paste — terminal-nativ, ohne Buttons/Dialoge ----------
+// Kopieren: Shift+Maus ziehen markiert (tmux hat sonst die Maus) → mouseup kopiert sofort,
+// zusätzlich Strg+Umsch+C. Einfügen: Strg+V / Rechtsklick / Mittelklick lesen die
+// Zwischenablage (Text UND Bilder) direkt; Strg+Umsch+V nutzt den nativen Browser-Paste.
 function flash(msg, cls = 'ok', ms = 2500) {
   const t = toast(msg);
   if (cls) t.classList.add(cls);
@@ -1041,20 +1126,15 @@ async function copySelection(name) {
   if (!w || !w.term.hasSelection()) return false;
   const ok = await writeClipboard(w.term.getSelection());
   if (ok) flash('⧉ Auswahl kopiert');
-  else flash('✗ Kopieren blockiert — COPY-Dialog nutzen', 'err');
+  else flash('✗ Kopieren blockiert (http?) — https://agents… nutzen', 'err');
   return ok;
-}
-
-function smartCopy(name) {
-  const w = windows.get(name);
-  if (w && w.term.hasSelection()) { copySelection(name); w.term.clearSelection(); }
-  else openCopy(name);
 }
 
 async function smartPaste(name) {
   const w = windows.get(name);
   if (!w) return;
   if (w.ws.readyState !== 1) { flash('✗ Verbindung getrennt — erst [ RECONNECT ] klicken', 'err'); return; }
+  focusWindow(name); w.term.focus();
   try {
     if (navigator.clipboard && navigator.clipboard.read) { // Text und Bilder (https/localhost)
       const items = await navigator.clipboard.read();
@@ -1065,67 +1145,21 @@ async function smartPaste(name) {
       for (const it of items) {
         if (it.types.includes('text/plain')) {
           const txt = await (await it.getType('text/plain')).text();
-          if (txt) { focusWindow(name); w.term.focus(); w.term.paste(txt); return; }
+          if (txt) w.term.paste(txt);
+          return;
         }
       }
-    } else if (navigator.clipboard && navigator.clipboard.readText) {
-      const txt = await navigator.clipboard.readText();
-      if (txt) { focusWindow(name); w.term.focus(); w.term.paste(txt); return; }
+      return; // Zwischenablage leer oder nur unbekannte Typen
     }
-  } catch { /* Permission verweigert oder http → Dialog */ }
-  openPaste(name); // Fallback: Dialog (am Handy sowieso der verlässliche Weg)
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      const txt = await navigator.clipboard.readText();
+      if (txt) w.term.paste(txt);
+      return;
+    }
+  } catch { /* http (kein Secure-Context) oder verweigert */ }
+  if (isTouch()) { openPaste(name); return; } // Touch hat kein Strg+Umsch+V → Dialog
+  flash('✗ Zwischenablage blockiert — Strg+Umsch+V nutzen', 'err');
 }
-
-// Datei-Auswahl für eine Session (Kontextmenü „Datei hochladen“)
-const sessFileInput = document.createElement('input');
-sessFileInput.type = 'file';
-sessFileInput.multiple = true;
-sessFileInput.hidden = true;
-document.body.appendChild(sessFileInput);
-let sessUploadTarget = null;
-function pickUpload(name) { sessUploadTarget = name; sessFileInput.click(); }
-sessFileInput.addEventListener('change', async () => {
-  const files = [...sessFileInput.files];
-  sessFileInput.value = '';
-  if (files.length && sessUploadTarget) await uploadFiles(files, { sessionName: sessUploadTarget });
-});
-
-const ctxMenu = document.createElement('div');
-ctxMenu.id = 'ctx-menu';
-ctxMenu.hidden = true;
-document.body.appendChild(ctxMenu);
-function closeCtxMenu() { ctxMenu.hidden = true; }
-
-function openCtxMenu(name, x, y) {
-  const w = windows.get(name);
-  const hasSel = w && w.term.hasSelection();
-  ctxMenu.innerHTML = `
-    <div class="cm-item${hasSel ? '' : ' off'}" data-a="copysel">⧉ Auswahl kopieren</div>
-    <div class="cm-item" data-a="copyall">⧉ Verlauf kopieren …</div>
-    <div class="cm-item" data-a="paste">⇪ Einfügen</div>
-    <div class="cm-item" data-a="pastedlg">⇪ Einfügen (Dialog) …</div>
-    <div class="cm-item" data-a="upload">📎 Datei hochladen …</div>`;
-  ctxMenu.hidden = false;
-  ctxMenu.style.left = Math.max(6, Math.min(x, innerWidth - ctxMenu.offsetWidth - 6)) + 'px';
-  ctxMenu.style.top = Math.max(6, Math.min(y, innerHeight - ctxMenu.offsetHeight - 6)) + 'px';
-  ctxMenu.onclick = e => {
-    const item = e.target.closest('.cm-item:not(.off)');
-    closeCtxMenu();
-    if (!item) return;
-    const a = item.dataset.a;
-    if (a === 'copysel') copySelection(name);
-    else if (a === 'copyall') openCopy(name);
-    else if (a === 'paste') smartPaste(name);
-    else if (a === 'pastedlg') openPaste(name);
-    else if (a === 'upload') pickUpload(name);
-  };
-}
-addEventListener('mousedown', e => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtxMenu(); });
-// Capture-Phase: xterm stoppt die Propagation von keydown, wenn das Terminal fokussiert
-// ist — im Capture kommt Escape trotzdem an und schliesst das Menü statt in tmux zu landen.
-addEventListener('keydown', e => {
-  if (!ctxMenu.hidden && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCtxMenu(); }
-}, true);
 
 // ---------- Session-Shortcuts: Strg+Umsch+1…9 ----------
 function focusSessionByIndex(i) {
@@ -1159,13 +1193,18 @@ helpModal.innerHTML = `
         <span>KILL</span><span>Session wirklich beenden</span>
         <span class="dim" style="grid-column:1/-1">Position &amp; Grösse werden pro Agent gemerkt.</span>
       </div>
-      <div class="cm-sec">KOPIEREN &amp; EINFÜGEN</div>
+      <div class="cm-sec">KOPIEREN &amp; EINFÜGEN — wie ein echtes Terminal</div>
       <div class="help-grid">
-        <span>Shift + Maus ziehen</span><span>Text im Terminal markieren</span>
-        <span>Strg+Umsch+C</span><span>Auswahl kopieren — ohne Auswahl: Verlaufs-Dialog</span>
-        <span>Strg+Umsch+V</span><span>Einfügen (Text/Bild) — Fallback: Dialog</span>
-        <span>Rechtsklick</span><span>Kontextmenü (Kopieren/Einfügen/Upload)</span>
-        <span>Strg+V (Bild)</span><span>Bild hochladen, Pfad landet in der Session</span>
+        <span>Maus ziehen</span><span>Text markieren → wird sofort kopiert</span>
+        <span>Klick (ohne Ziehen)</span><span>geht an tmux — Pane wählen, Klicks in TUIs</span>
+        <span>Strg+Umsch+C</span><span>Markierte Auswahl kopieren (Mac: auch Cmd+C)</span>
+        <span>Strg+C</span><span>bleibt SIGINT — bricht den Befehl ab, kopiert nie</span>
+        <span>Strg+V / Rechtsklick</span><span>Einfügen (Text oder Bild)</span>
+        <span>Mittelklick</span><span>Einfügen</span>
+        <span>Strg+Umsch+V</span><span>Einfügen (nativ — auch über http)</span>
+        <span>Handy: ⧉ / ⇪</span><span>Kopier-Dialog (Verlauf) / Einfügen-Dialog</span>
+        <span>Handy: lange drücken</span><span>Einfügen-Dialog (Text, Bild, Datei)</span>
+        <span class="dim" style="grid-column:1/-1">Bild in der Zwischenablage wird hochgeladen, der Pfad landet in der Session.</span>
       </div>
       <div class="cm-sec">TASTATUR</div>
       <div class="help-grid">
@@ -1218,8 +1257,6 @@ setModal.innerHTML = `
       <div class="cm-sec">EFFEKTE</div>
       <label class="set-row set-check"><input type="checkbox" id="set-crt"> CRT-Scanlines</label>
       <label class="set-row set-check"><input type="checkbox" id="set-glow"> Text-Glow</label>
-      <div class="cm-sec">BEDIENUNG</div>
-      <label class="set-row set-check"><input type="checkbox" id="set-cos"> Auswahl automatisch kopieren (Copy-on-Select)</label>
     </div>
     <div class="set-foot">
       <span class="dim">Gilt für dieses Gerät (Browser).</span>
@@ -1243,7 +1280,6 @@ function syncSettingsUI() {
   setModal.querySelector('#set-blink').checked = settings.cursorBlink;
   setModal.querySelector('#set-crt').checked = settings.crt;
   setModal.querySelector('#set-glow').checked = settings.glow;
-  setModal.querySelector('#set-cos').checked = settings.copyOnSelect;
 }
 
 setModal.querySelector('#set-accent').addEventListener('input', e => {
@@ -1260,7 +1296,7 @@ setModal.querySelector('#set-fs').addEventListener('input', e => {
 setModal.querySelector('#set-cursor').addEventListener('change', e => {
   settings.cursorStyle = e.target.value; applySettings();
 });
-for (const [id, key] of [['set-blink', 'cursorBlink'], ['set-crt', 'crt'], ['set-glow', 'glow'], ['set-cos', 'copyOnSelect']])
+for (const [id, key] of [['set-blink', 'cursorBlink'], ['set-crt', 'crt'], ['set-glow', 'glow']])
   setModal.querySelector('#' + id).addEventListener('change', e => { settings[key] = e.target.checked; applySettings(); });
 setModal.querySelector('#set-reset').addEventListener('click', () => {
   settings = { ...DEFAULT_SETTINGS }; applySettings(); syncSettingsUI();
@@ -1281,6 +1317,9 @@ document.getElementById('btn-new-claude').addEventListener('click', async () => 
   const r = await api.create('claude');
   if (r.name) { forgetMeta(r.name); openWindow(r.name); } else alert(r.error || 'Fehler');
 });
+
+// Host kommt aus der Adresszeile — nichts Installationsspezifisches im HTML.
+document.getElementById('host').textContent = location.host;
 
 const tick = () => { document.getElementById('clock').textContent = new Date().toLocaleString('de-CH'); };
 setInterval(tick, 1000);
