@@ -1,109 +1,195 @@
-# agent-console
+<div align="center">
 
-Web-Mission-Control für persistente Shells und Claude-Agents auf einem Linux-Host
-(Proxmox VE, VM oder LXC). Jede Session ist eine **tmux**-Session mit eigenem Socket —
-sie überlebt Browser-Reload, Server-Neustart und Netzwerkabbruch. Im Browser bekommst
-du echte Terminals (xterm.js), kannst mehrere Agents parallel laufen lassen, Dateien
-per Drag & Drop hochladen und den Verlauf kopieren.
+<img src="assets/banner.png" alt="AgentDeck" width="820">
 
-```
- ▄▀█ █▀▀ █▀▀ █▄░█ ▀█▀   █▀▀ █▀█ █▄░█ █▀ █▀█ █░░ █▀▀
- █▀█ █▄█ ██▄ █░▀█ ░█░   █▄▄ █▄█ █░▀█ ▄█ █▄█ █▄▄ ██▄
-```
+<br>
 
-## Funktionen
+**Mission control for the agents and shells running on your own machine.**
 
-- **Persistente Terminals** — Shell- oder Claude-Agent-Sessions über tmux, laufen weiter, wenn du den Tab schliesst.
-- **Multi-Window-Desktop** — mehrere Terminals nebeneinander: verschieben (Maus & Touch), Grösse ändern, maximieren (▢ oder Doppelklick); Position/Grösse werden pro Agent gemerkt, beim Browser-Resize bleiben Fenster erreichbar.
-- **Copy & Paste, das funktioniert** — Shift+Maus markiert direkt im Terminal, COPY/Strg+Umsch+C kopiert die Auswahl (sonst den Verlauf), PASTE/Strg+Umsch+V fügt Text **und Bilder** aus der Zwischenablage ein (Bild → Upload + Pfad in die Session), Rechtsklick-Kontextmenü, optional Copy-on-Select.
-- **Einstellungen** — 6 Farbschemata + freie Akzentfarbe (die ganze UI folgt), Terminal-Schrift & -Grösse, Cursor-Form, CRT-Scanlines/Glow abschaltbar.
-- **Organisieren** — Agents umbenennen, einfärben und in farbige Taskbar-Ordner gruppieren; alles serverseitig geteilt, Handy und Desktop sehen dieselbe Ansicht. Chip-Hover zeigt eine Live-Vorschau, neue Ausgabe in Hintergrund-Fenstern markiert den Chip.
-- **Datei-Manager** — Ordner anlegen/umbenennen/löschen, Dateien hoch-/runterladen, Drag & Drop direkt aufs Terminal.
-- **Tastatur** — Strg+Umsch+1…9 wechselt Sessions, [ ? ] zeigt alle Shortcuts.
-- Keine Datenbank, keine Build-Schritte — ein Node-Prozess, ein paar statische Dateien.
+Start a shell or a Claude Code agent on your server, close the tab, walk away, come back on
+your phone — it is still there, still running, still where you left it. Every session is a
+**tmux** session, so nothing dies with your browser. No account, no cloud, no build step:
+one Node process and a handful of static files.
 
+<br>
 
-## ⚠️ Sicherheit — bitte zuerst lesen
+[![License: MIT](https://img.shields.io/badge/license-MIT-39ff6e?style=flat-square)](LICENSE)
+![Self-hosted](https://img.shields.io/badge/self--hosted-%F0%9F%8F%A0-60a5fa?style=flat-square)
+![Node](https://img.shields.io/badge/Node-%E2%89%A518-5FA04E?style=flat-square&logo=node.js&logoColor=white)
+![tmux](https://img.shields.io/badge/tmux-backed-1BB91F?style=flat-square&logo=tmux&logoColor=white)
+![xterm.js](https://img.shields.io/badge/xterm.js-5.5-f5f5f5?style=flat-square)
+![No build step](https://img.shields.io/badge/build%20step-none-a78bfa?style=flat-square)
+![No telemetry](https://img.shields.io/badge/telemetry-none-f472b6?style=flat-square)
+<br>
+![GitHub last commit](https://img.shields.io/github/last-commit/DuarteSantos8/agentdeck?style=flat-square)
+[![GitHub stars](https://img.shields.io/github/stars/DuarteSantos8/agentdeck?style=flat-square)](https://github.com/DuarteSantos8/agentdeck/stargazers)
 
-Diese Konsole hat **keine eigene Anmeldung**. Der einzige Schutz ist eine
-**IP-Allowlist** (`ALLOW_PREFIXES`). Wer aus einem erlaubten Netz zugreift, kann
-**Root-Shells auf dem Host starten** — also faktisch alles tun.
+</div>
 
-Deshalb:
+<br>
 
-- **Niemals ins offene Internet stellen.** Kein Port-Forwarding, kein öffentlicher Reverse-Proxy ohne eigene Auth davor.
-- Nur über **LAN oder VPN** (z. B. WireGuard) erreichbar machen.
-- `ALLOW_PREFIXES` so **eng wie möglich** setzen (nur dein LAN-/VPN-Subnetz).
-- Wenn du es doch über einen Reverse-Proxy (Traefik/nginx/Caddy) exponierst, dann
-  **nur mit vorgeschalteter Authentifizierung** (Basic-Auth, Authelia, o. ä.) **und** auf VPN beschränkt.
+<div align="center">
+<img src="assets/desktop.png" alt="Three live sessions on the AgentDeck desktop" width="900">
+</div>
 
-## Voraussetzungen
+<br>
 
-- Linux-Host mit **Node.js ≥ 18** und **tmux**
-- Build-Tools für `node-pty` (native Kompilierung): `build-essential`, `python3`
-- Optional: die [Claude Code CLI](https://claude.com/claude-code) als `claude` im `PATH`
-  (für den Button „NEW CLAUDE AGENT“). Ohne sie funktionieren die normalen Shell-Sessions trotzdem.
+## Why
 
-## Installation (Proxmox / Debian / Ubuntu)
+Long-running agents do not fit the SSH-in-a-tab model. You start a Claude Code run, it works
+for twenty minutes, and meanwhile your laptop sleeps, the VPN blips, or you simply want to
+check on it from the couch. With a plain `ssh` that run is gone.
+
+AgentDeck puts a thin browser layer on top of tmux instead. The browser is only a **viewer**:
+sessions live on the host, keep running when nothing is attached, and reattach instantly from
+any device on your network. Restarting the service does not kill them either.
+
+## Features
+
+- **Persistent sessions** — every terminal is a tmux session on a dedicated socket. Close the
+  tab, reboot your laptop, lose the network: the agent keeps working and you reattach where it left off.
+- **Real terminals** — xterm.js over a WebSocket into a PTY. Full colour, resizing, mouse, TUIs.
+- **A window manager, not a tab strip** — drag, resize, maximise, cascade. Position and size are
+  remembered per agent, so your deck looks the same tomorrow.
+- **One click for a new Claude agent** — spawns a shell and starts the [Claude Code CLI](https://claude.com/claude-code) in it. When Claude exits you still have the shell.
+- **Terminal-native copy & paste** — drag to select and it is on your clipboard; `Ctrl+V`,
+  right-click and middle-click paste. `Ctrl+C` stays SIGINT, always. On phones, where none of
+  that exists, dedicated copy and paste dialogs take over.
+- **File manager** — browse, upload, download, rename, create and delete folders under one root.
+  Drag a file onto a terminal and its path is typed into the session.
+- **Images straight into the agent** — paste a screenshot from the clipboard and it is uploaded,
+  with the path typed into the session, ready for Claude to read.
+- **Colour-coded agents, shared across devices** — names, colours and folders live on the server,
+  so your phone shows the same deck as your desktop.
+- **Themable** — one accent colour drives the whole palette (CRT scanlines and glow optional).
+- **Mobile-aware** — full-screen terminals, swipe to scroll, long-press to paste.
+
+<table>
+<tr>
+<td width="50%"><img src="assets/files.png" alt="Built-in file manager"><br><sub><b>File manager</b> — upload, download, rename, drag onto a session.</sub></td>
+<td width="50%"><img src="assets/settings.png" alt="Settings dialog"><br><sub><b>Settings</b> — accent colour, font, cursor, CRT effects.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/amber.png" alt="Amber theme"><br><sub><b>Any accent</b> — the palette is derived from a single colour.</sub></td>
+<td width="50%"><img src="assets/mobile.png" alt="AgentDeck on a phone" width="230"><br><sub><b>On a phone</b> — same sessions, touch-friendly copy/paste.</sub></td>
+</tr>
+</table>
+
+## ⚠️ Security — read this first
+
+AgentDeck has **no login of its own**. The only gate is an **IP allowlist**
+(`ALLOW_PREFIXES`). Anyone who reaches it from an allowed address can **open a root shell on
+your host** — which is to say, do anything.
+
+- **Never expose it to the internet.** No port forwarding, no public reverse proxy without your own auth in front.
+- Reach it over **LAN or VPN** only (WireGuard, Tailscale, …).
+- Set `ALLOW_PREFIXES` as **narrow as possible** — your LAN and VPN subnet, nothing else.
+- If you do put a reverse proxy in front (Traefik, nginx, Caddy), pair it with **real
+  authentication** (Authelia, Basic Auth, …) **and** keep it VPN-only.
+
+This is deliberate: the tool exists to hand you a root shell quickly. Treat the network as the
+security boundary and it is a fine trade. Treat it carelessly and it is a remote-root hole.
+
+## Requirements
+
+- Linux host with **Node.js ≥ 18** and **tmux**
+- Build tools for `node-pty` (native module): `build-essential`, `python3`
+- Optional: the [Claude Code CLI](https://claude.com/claude-code) as `claude` in `PATH`, for the
+  *NEW CLAUDE AGENT* button. Without it the regular shell sessions work exactly the same.
+
+## Install
 
 ```bash
-# 1) Abhängigkeiten
+# 1) Dependencies
 apt update && apt install -y nodejs npm tmux build-essential python3 git
 
-# 2) Repo holen
-git clone <URL-zu-diesem-Repo> /opt/agent-console
-cd /opt/agent-console
+# 2) Get the code
+git clone https://github.com/DuarteSantos8/agentdeck.git /opt/agentdeck
+cd /opt/agentdeck
 
-# 3) NPM-Pakete (kompiliert node-pty nativ)
+# 3) Install (compiles node-pty natively)
 npm install --omit=dev
 
-# 4) Konfig anlegen und anpassen (Netz einschränken!)
+# 4) Configure — at minimum, narrow the allowlist
 cp .env.example .env
-$EDITOR .env      # mindestens ALLOW_PREFIXES auf dein Subnetz setzen
+$EDITOR .env
 
-# 5) Testlauf
+# 5) Try it
 node server.js
-# → "agent-console on :7700"  →  http://<host-ip>:7700 im Browser
+# → "AgentDeck on :7700"  →  http://<host-ip>:7700
 ```
 
-## Als Dienst (systemd)
+### Run it as a service
 
 ```bash
-cp agent-console.service /etc/systemd/system/agent-console.service
-# WorkingDirectory / EnvironmentFile im Unit an deinen Pfad anpassen
-$EDITOR /etc/systemd/system/agent-console.service
-
+cp agentdeck.service /etc/systemd/system/agentdeck.service
+$EDITOR /etc/systemd/system/agentdeck.service   # adjust WorkingDirectory / environment
 systemctl daemon-reload
-systemctl enable --now agent-console
-systemctl status agent-console
+systemctl enable --now agentdeck
 ```
 
-Der Dienst startet mit `KillMode=process` neu — d. h. bei einem Code-/Service-Neustart
-läuft node neu an und **hängt sich wieder an die bestehenden tmux-Sessions**. Deine
-laufenden Agents überleben das.
+The unit runs with `KillMode=process` on purpose: when you restart the service, only the Node
+process is replaced. **Your tmux agents survive** and the fresh process reattaches to them.
 
-## Konfiguration
+## Configuration
 
-Alles über Umgebungsvariablen, Defaults in Klammern (siehe `.env.example`):
+Everything is environment variables — see `.env.example`.
 
-| Variable         | Default        | Beschreibung                                                        |
-|------------------|----------------|---------------------------------------------------------------------|
-| `PORT`           | `7700`         | TCP-Port des Webservers.                                            |
-| `UPLOAD_DIR`     | `/root/uploads`| Verzeichnis des Datei-Managers (wird angelegt).                    |
-| `DATA_DIR`       | `<repo>/data`  | Ablage der geteilten Meta-Daten (`meta.json`: Farben/Namen/Ordner). |
-| `TMUX_SOCKET`    | `agentconsole` | Name des tmux-Sockets (`tmux -L`).                                  |
-| `ALLOW_PREFIXES` | alle RFC-1918  | Kommaseparierte IP-Präfixe der Allowlist, z. B. `192.168.1.,10.8.0.`. localhost immer erlaubt. |
-| `MAX_UPLOAD_BYTES` | `2147483648` | Upload-Grössenlimit in Bytes (Default 2 GB).                        |
+| Variable           | Default              | What it does                                                                 |
+|--------------------|----------------------|------------------------------------------------------------------------------|
+| `PORT`             | `7700`               | TCP port of the web server.                                                  |
+| `ALLOW_PREFIXES`   | all RFC-1918 ranges  | Comma-separated IP prefixes allowed to connect, e.g. `192.168.1.,10.8.0.`. localhost is always allowed. |
+| `UPLOAD_DIR`       | `/root/uploads`      | Root of the file manager. Created on start.                                  |
+| `DATA_DIR`         | `./data`             | Where shared metadata (agent names, colours, folders) is stored.              |
+| `TMUX_SOCKET`      | `agentconsole`       | tmux socket name (`tmux -L <socket>`).                                       |
+| `MAX_UPLOAD_BYTES` | `2147483648` (2 GB)  | Upload size limit.                                                           |
 
-## Wie es funktioniert
+## How it works
 
-- Sessions heissen `agent-1`, `agent-2`, … und leben auf dem tmux-Socket `agentconsole`
-  (`tmux -L agentconsole`). Du kannst dich jederzeit auch per SSH mit
-  `tmux -L agentconsole attach -t agent-1` anhängen.
-- Der Browser verbindet sich per WebSocket, der Server macht ein `tmux attach` in einem
-  PTY. Tab zu = nur *detach*, die Session läuft weiter.
-- Statische Assets (xterm.js) werden aus `node_modules` ausgeliefert — kein Bundler nötig.
+```
+browser ──WebSocket──> node ──PTY──> tmux attach ──> agent-1 (bash, claude, …)
+   xterm.js                            socket: $TMUX_SOCKET
+```
 
-## Lizenz
+- Sessions are named `agent-1`, `agent-2`, … on a dedicated tmux socket, so they never collide
+  with tmux sessions you started by hand.
+- The server spawns `tmux attach` inside a PTY and pipes it over a WebSocket. Closing the tab is
+  a **detach**, nothing more.
+- You are never locked in: `tmux -L agentconsole attach -t agent-1` over SSH gets you the exact
+  same session.
+- Static assets (xterm.js) are served straight from `node_modules` — no bundler, no build.
+- Agent metadata lives in `DATA_DIR/meta.json` and is written atomically, so every device sees
+  the same names, colours and folders.
 
-MIT — siehe [LICENSE](LICENSE).
+### Keyboard
+
+| Keys | Action |
+|------|--------|
+| Drag with the mouse | Select — copied to the clipboard on release |
+| `Ctrl+Shift+C` / `Cmd+C` | Copy the selection |
+| `Ctrl+V`, right-click, middle-click | Paste (text or image) |
+| `Ctrl+Shift+V` | Native browser paste (works over plain http too) |
+| `Ctrl+C` | Always SIGINT — never hijacked for copying |
+| `Ctrl+Shift+1…9` | Jump to session 1…9 |
+
+On touch devices the title bar gets ⧉ (copy) and ⇪ (paste) buttons, and a long press on the
+terminal opens the paste dialog — including camera/gallery upload.
+
+## Project layout
+
+```
+server.js            Express + WebSocket + tmux/PTY glue, file manager API
+public/index.html    Shell of the page
+public/app.js        Window manager, xterm wiring, dialogs
+public/style.css     The whole CRT look, driven by one accent colour
+agentdeck.service    systemd unit template
+```
+
+## Contributing
+
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). The project is
+deliberately small and dependency-light; changes that keep it that way have the easiest path in.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
