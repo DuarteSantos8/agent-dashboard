@@ -1,4 +1,4 @@
-// agent-console — Web-Mission-Control für persistente Shells/Claude-Agents auf dem pve-Host.
+// AgentDeck — Web-Mission-Control für persistente Shells/Claude-Agents auf dem pve-Host.
 // Jede Session = tmux-Session (eigener Socket "agentconsole") → überlebt Browser/Server-Neustart.
 // Zugriff: VPN/LAN-only (IP-Allowlist hier + vpn-only-Middleware in Traefik). NIE in den CF-Tunnel!
 const express = require('express');
@@ -308,4 +308,4 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => { try { term.kill(); } catch { /* schon tot */ } }); // detacht nur, Session läuft weiter
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log(`agent-console on :${PORT} (tmux socket: ${TMUX_SOCKET})`));
+server.listen(PORT, '0.0.0.0', () => console.log(`AgentDeck on :${PORT} (tmux socket: ${TMUX_SOCKET})`));

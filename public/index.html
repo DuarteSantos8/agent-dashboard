@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AGENT CONSOLE // pve</title>
+<title>AgentDeck // pve</title>
 <link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -12,10 +12,10 @@
 
 <header id="topbar">
   <pre id="logo">
- ▄▀█ █▀▀ █▀▀ █▄░█ ▀█▀   █▀▀ █▀█ █▄░█ █▀ █▀█ █░░ █▀▀
- █▀█ █▄█ ██▄ █░▀█ ░█░   █▄▄ █▄█ █░▀█ ▄█ █▄█ █▄▄ ██▄</pre>
+ ▄▀█ █▀▀ █▀▀ █▄░█ ▀█▀   █▀▄ █▀▀ █▀▀ █▄▀
+ █▀█ █▄█ ██▄ █░▀█ ░█░   █▄▀ ██▄ █▄▄ █░█</pre>
   <div id="topbar-info">
-    <span class="dim">HOST</span> pve · 192.168.1.108
+    <span class="dim">HOST</span> <span id="host"></span>
     <span class="dim">│ SESSIONS</span> <span id="session-count">0</span>
     <span class="dim">│</span> <span id="clock"></span>
   </div>

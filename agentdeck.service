@@ -1,0 +1,28 @@
+[Unit]
+Description=AgentDeck - persistent browser terminals for tmux/Claude agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# --- adjust to your installation ---
+WorkingDirectory=/opt/agentdeck
+ExecStart=/usr/bin/node server.js
+User=root
+Environment=HOME=/root
+Environment=SHELL=/bin/bash
+Environment=PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Optional configuration (see .env.example). Either inline ...
+#Environment=PORT=7700
+#Environment=UPLOAD_DIR=/root/uploads
+#Environment=ALLOW_PREFIXES=192.168.1.,10.8.0.
+# ... or from a file:
+#EnvironmentFile=/opt/agentdeck/.env
+
+Restart=always
+RestartSec=3
+# Replace only the node process on restart. The tmux agents are children in the same
+# cgroup and survive; the fresh process reattaches to the socket and picks them up again.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

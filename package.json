@@ -1,5 +1,5 @@
 {
-  "name": "agent-console",
+  "name": "agentdeck",
   "version": "2.0.0",
   "description": "Web mission control for persistent Claude/shell agents on a Linux host (tmux-backed)",
   "license": "MIT",
