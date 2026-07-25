@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AgentDeck // pve</title>
+<title>AgentDeck</title>
 <link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -22,10 +22,9 @@
   <div id="topbar-buttons">
     <button class="btn" id="btn-new-shell">[ + NEW SHELL ]</button>
     <button class="btn btn-claude" id="btn-new-claude">[ + NEW CLAUDE AGENT ]</button>
-    <button class="btn" id="btn-files" title="Datei-Manager — /root/uploads durchsuchen, Ordner anlegen/löschen, Dateien hochladen/-runterladen (Drag&amp;Drop aufs Terminal-Fenster lädt weiter direkt hoch)">[ ▣ FILE MANAGER ]</button>
-    <button class="btn" id="btn-settings" title="Einstellungen — Farbschema, Schrift, Cursor, Effekte">[ ⚙ ]</button>
-    <button class="btn" id="btn-help" title="Hilfe — Tastatur &amp; Bedienung">[ ? ]</button>
-    <input type="file" id="file-input" multiple hidden>
+    <button class="btn" id="btn-files" title="File manager — browse the upload directory, create folders, upload and download files (dropping a file on a terminal window still uploads it directly)">[ ▣ FILE MANAGER ]</button>
+    <button class="btn" id="btn-settings" title="Settings — colour scheme, font, cursor, effects">[ ⚙ ]</button>
+    <button class="btn" id="btn-help" title="Help — keyboard and mouse">[ ? ]</button>
   </div>
 </header>
 
@@ -33,12 +32,14 @@
 
 <footer id="taskbar">
   <span class="dim" id="taskbar-label">AGENTS:</span>
-  <button class="btn" id="btn-new-folder" title="Ordner anlegen — Agents in der Taskbar gruppieren (auf allen Geräten geteilt)">[ + ORDNER ]</button>
+  <button class="btn" id="btn-new-folder" title="Create a folder — group agents in the taskbar (shared across devices)">[ + FOLDER ]</button>
   <div id="session-list"></div>
 </footer>
 
+<!-- xterm.js and the fit addon are served straight from node_modules; the app itself is
+     plain ES modules, so there is no build step anywhere in this project. -->
 <script src="/vendor/xterm/lib/xterm.js"></script>
 <script src="/vendor/addon-fit/lib/addon-fit.js"></script>
-<script src="app.js"></script>
+<script type="module" src="js/main.js"></script>
 </body>
 </html>

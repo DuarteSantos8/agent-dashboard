@@ -1,6 +1,6 @@
-/* ============ AGENTDECK — CRT/CMD-Ästhetik ============ */
-/* Alles hängt an EINER Akzentfarbe (--accent, per Einstellungen änderbar) —
-   Dim-/Faint-/Panel-Töne werden per color-mix daraus abgeleitet. */
+/* ============ AGENTDECK — CRT/CMD look ============ */
+/* Everything hangs off ONE accent colour (--accent, changeable in the settings);
+   the dim, faint and panel tones are derived from it with color-mix. */
 :root {
   --accent: #39ff6e;
   --green: var(--accent);
@@ -26,10 +26,10 @@ html, body {
   font-family: var(--font);
   overflow: hidden;
 }
-/* Layout über Flex statt fester Höhen — Topbar/Taskbar dürfen wachsen, der Desktop füllt den Rest. */
+/* Flex instead of fixed heights — topbar and taskbar may wrap, the desktop takes the rest. */
 body { display: flex; flex-direction: column; }
 
-/* CRT-Overlay: Scanlines + Vignette über allem, klickdurchlässig */
+/* CRT overlay: scanlines and vignette above everything, click-through */
 #crt {
   pointer-events: none;
   position: fixed; inset: 0; z-index: 9999;
@@ -37,7 +37,7 @@ body { display: flex; flex-direction: column; }
     repeating-linear-gradient(0deg, rgba(0,0,0,0.18) 0px, rgba(0,0,0,0.18) 1px, transparent 1px, transparent 3px),
     radial-gradient(ellipse at center, transparent 60%, rgba(0,0,0,0.45) 100%);
 }
-/* Effekte abschaltbar (Einstellungen) */
+/* Effects can be turned off in the settings */
 body.no-crt #crt { display: none; }
 body.no-glow * { text-shadow: none !important; }
 
@@ -70,7 +70,7 @@ body.no-glow * { text-shadow: none !important; }
 .btn-claude { color: var(--amber); border-color: #8f6a2a; text-shadow: 0 0 6px rgba(255,179,71,0.3); }
 .btn-claude:hover { background: rgba(255,179,71,0.10); box-shadow: 0 0 12px rgba(255,179,71,0.25); }
 
-/* ============ Desktop + Fenster ============ */
+/* ============ Desktop and windows ============ */
 #desktop { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 
 .win {
@@ -96,7 +96,7 @@ body.no-glow * { text-shadow: none !important; }
   padding: 4px 8px;
   background: var(--head-grad);
   border-bottom: 1px solid var(--green-faint);
-  cursor: move; user-select: none; touch-action: none; /* Pointer-Drag auch per Finger */
+  cursor: move; user-select: none; touch-action: none; /* pointer drag works with a finger too */
   font-size: 12px;
 }
 .win-title .led { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); }
@@ -115,7 +115,7 @@ body.no-glow * { text-shadow: none !important; }
 .win-term { flex: 1; padding: 4px; overflow: hidden; }
 .win-term .xterm { height: 100%; }
 
-/* Overlay wenn Verbindung weg, Session aber noch lebt */
+/* Shown when the connection dropped but the session is still alive */
 .win-overlay {
   position: absolute; inset: 28px 0 0 0;
   background: rgba(5,9,5,0.88);
@@ -153,18 +153,18 @@ body.no-glow * { text-shadow: none !important; }
 .task-chip .chip-kill { color: var(--green-dim); padding: 0 3px; }
 .task-chip .chip-kill:hover { color: var(--red); }
 
-/* eingefärbter Agent (Farbe serverseitig geteilt) */
+/* tinted agent (colour is shared through the server) */
 .task-chip.tinted { border-color: var(--chip); }
 .task-chip.tinted .led { background: var(--chip) !important; box-shadow: 0 0 6px var(--chip); }
 .task-chip.tinted .chip-name { color: var(--chip); }
 
-/* neue Ausgabe in nicht fokussiertem Fenster → pulsierender Punkt am Chip */
+/* new output in an unfocused window → pulsing dot on the chip */
 .task-chip.unread .chip-name::after {
   content: ' ●'; color: var(--amber);
   animation: pulse 1.6s infinite;
 }
 
-/* Hover-Vorschau: letzte Terminal-Zeilen über der Taskbar */
+/* Hover preview: the last terminal lines, above the taskbar */
 #peek {
   position: fixed; z-index: 9400;
   max-width: min(680px, 92vw); max-height: 40vh;
@@ -179,7 +179,7 @@ body.no-glow * { text-shadow: none !important; }
 
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 
-/* ---- Taskbar-Ordner ---- */
+/* ---- Taskbar folders ---- */
 #btn-new-folder { font-size: 11px; padding: 4px 8px; }
 .folder {
   display: flex; align-items: center; gap: 8px;
@@ -196,18 +196,18 @@ body.no-glow * { text-shadow: none !important; }
 .folder-chips { display: flex; gap: 8px; }
 .folder-empty { font-size: 11px; padding: 0 4px; }
 
-/* eingefärbter Ordner (Farbe serverseitig geteilt) */
+/* tinted folder (colour is shared through the server) */
 .folder.tinted { border-color: var(--chip); }
 .folder.tinted .folder-head { color: var(--chip); }
 
-/* ---- Chip-Menü (Farbe / Ordner) ---- */
+/* ---- Chip menu (colour / folder) ---- */
 #chip-menu {
   position: fixed; z-index: 9600;
   min-width: 170px; padding: 4px 6px 6px;
   background: var(--panel); border: 1px solid var(--green);
   box-shadow: 0 0 24px rgba(0,0,0,0.9), 0 0 14px var(--green-faint);
   font-size: 12px;
-  overflow-y: auto; /* viele Ordner → scrollen statt über den Viewport hinauszuwachsen */
+  overflow-y: auto; /* many folders → scroll instead of growing past the viewport */
 }
 #chip-menu[hidden] { display: none; }
 .cm-sec { color: var(--green-dim); font-size: 10px; letter-spacing: 1px; margin: 6px 2px 4px; }
@@ -229,7 +229,7 @@ body.no-glow * { text-shadow: none !important; }
 .cm-folder.sel { color: var(--amber); }
 .cm-folder.cm-new { color: var(--green-dim); border-top: 1px solid var(--green-faint); margin-top: 2px; }
 
-/* ============ Upload: Drop-Highlight + Toasts ============ */
+/* ============ Upload: drop highlight and toasts ============ */
 .win.dropping { border-color: var(--amber); box-shadow: 0 0 24px rgba(255,179,71,0.45); }
 .win.dropping .win-title { background: linear-gradient(180deg, #2a2110, #100c05); }
 
@@ -247,7 +247,7 @@ body.no-glow * { text-shadow: none !important; }
 .toast.ok { border-color: var(--green); }
 .toast.err { border-color: var(--red); color: var(--red); }
 
-/* ============ Paste-/Copy-Dialog (Touch: Einfügen + Bild/Datei, Kopieren) ============ */
+/* ============ Paste and copy dialogs (the touch route) ============ */
 #paste-modal, #copy-modal {
   position: fixed; inset: 0; z-index: 9500;
   background: rgba(2, 5, 2, 0.8);
@@ -273,7 +273,7 @@ body.no-glow * { text-shadow: none !important; }
   flex: 1; min-height: 180px; resize: vertical;
   background: var(--bg); color: var(--green);
   border: none; outline: none;
-  font-family: var(--font); font-size: 16px; line-height: 1.4; /* 16px: kein iOS-Auto-Zoom beim Fokus */
+  font-family: var(--font); font-size: 16px; line-height: 1.4; /* 16px stops iOS from zooming on focus */
   padding: 10px;
   text-shadow: 0 0 6px var(--green-faint);
 }
@@ -284,11 +284,11 @@ body.no-glow * { text-shadow: none !important; }
 .paste-enter { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--green-dim); cursor: pointer; }
 .paste-enter input { accent-color: var(--green); width: 16px; height: 16px; }
 .paste-attach { font-size: 12px; padding: 5px 8px; cursor: pointer; }
-#copy-text { white-space: pre; overflow: auto; }  /* Terminal-Layout erhalten, nicht umbrechen */
+#copy-text { white-space: pre; overflow: auto; }  /* keep the terminal layout, do not wrap */
 #copy-hint { flex: 1; font-size: 12px; }
 #paste-send, #copy-all { font-size: 14px; margin-left: auto; }
 
-/* ============ Einstellungs- + Hilfe-Dialog ============ */
+/* ============ Settings and help dialogs ============ */
 #set-modal, #help-modal {
   position: fixed; inset: 0; z-index: 9500;
   background: rgba(2, 5, 2, 0.8);
@@ -349,7 +349,7 @@ body.no-glow * { text-shadow: none !important; }
 }
 .set-foot .btn { margin-left: auto; font-size: 12px; }
 
-/* ============ Datei-Manager ============ */
+/* ============ File manager ============ */
 #fm-modal {
   position: fixed; inset: 0; z-index: 9500;
   background: rgba(2, 5, 2, 0.8);
@@ -415,8 +415,8 @@ body.no-glow * { text-shadow: none !important; }
 ::-webkit-scrollbar-thumb { background: var(--green-dim); }
 ::-webkit-scrollbar-track { background: var(--panel); }
 
-/* ============ Phone: ein Vollbild-Terminal, Wechsel über Taskbar ============ */
-/* Tablet / halbes Browserfenster: Topbar umbrechen lassen statt abschneiden */
+/* ============ Phone: one full-screen terminal, switched from the taskbar ============ */
+/* Tablet or half a browser window: let the topbar wrap instead of clipping it */
 @media (max-width: 1180px) {
   #topbar { flex-wrap: wrap; gap: 8px 16px; }
   #topbar-buttons { flex-wrap: wrap; }
@@ -426,25 +426,25 @@ body.no-glow * { text-shadow: none !important; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
   #topbar { gap: 8px 12px; padding: 8px 12px; }
-  #logo { display: none; }                       /* ASCII-Logo zu breit */
+  #logo { display: none; }                       /* the ASCII logo is too wide */
   #topbar-info { flex: 1 1 100%; font-size: 11px; line-height: 1.6; }
   #topbar-buttons { flex: 1 1 100%; gap: 8px; }
   #topbar-buttons .btn { flex: 1; font-size: 11px; padding: 9px 4px; white-space: nowrap; }
 
-  /* Schwebende Fenster → ein Vollbildfenster (oberstes per z-index sichtbar) */
+  /* Floating windows → one full-screen window (the top one by z-index) */
   .win {
     left: 0 !important; top: 0 !important;
     width: 100% !important; height: 100% !important;
     min-width: 0; min-height: 0;
     resize: none;
   }
-  .win-title { cursor: default; }                /* kein Drag per Touch */
-  .win-title .t-cmd { display: none; }           /* Platz für PASTE-Button schaffen */
-  .win-btn { padding: 4px 10px; font-size: 13px; } /* fingergrosse Treffer */
-  .win-btn.max { display: none; }                /* Vollbild ist schon Standard */
+  .win-title { cursor: default; }                /* no dragging by touch */
+  .win-title .t-cmd { display: none; }           /* make room for the paste button */
+  .win-btn { padding: 4px 10px; font-size: 13px; } /* finger-sized hit areas */
+  .win-btn.max { display: none; }                /* full screen is the default here */
 
   #taskbar { gap: 8px; }
-  #taskbar-label { display: none; }              /* Platz sparen */
+  #taskbar-label { display: none; }              /* save space */
   #btn-new-folder { white-space: nowrap; }
   .task-chip { padding: 6px 9px; }
   .task-chip .chip-menu, .task-chip .chip-kill { padding: 4px 7px; }
