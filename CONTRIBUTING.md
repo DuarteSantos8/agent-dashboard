@@ -25,13 +25,24 @@ Then create a session to play with. Note the naming: the server only lists sessi
 tmux -L devdeck new-session -d -s agent-1
 ```
 
+## Where things live
+
+The backend is CommonJS under `src/`, with `server.js` as a thin entry point; the frontend is
+plain ES modules under `public/js/`, loaded directly by the browser. There is no build step, so
+a page reload is the entire edit cycle. The README has the full file map.
+
+Roughly: `src/tmux.js` is the only place that shells out to tmux, `src/attach.js` is the
+WebSocket-to-PTY bridge, `public/js/terminal.js` owns everything that happens inside a terminal,
+and `public/js/deck.js` owns the windows around them.
+
 ## Things worth knowing before you change the terminal code
 
 - **tmux owns the mouse.** Sessions run with `mouse on`, so xterm.js forwards mouse events to
   tmux instead of selecting. Only `shouldForceSelection()` gets through — `shiftKey`, or on
   macOS `altKey` together with the `macOptionClickForcesSelection` option. The click/drag
-  interception in `openWindow()` exists for exactly this reason; if you touch it, verify both
-  that dragging selects **and** that a plain click still reaches tmux.
+  interception in `attachMouseSelection()` (`public/js/terminal.js`) exists for exactly this
+  reason; if you touch it, verify both that dragging selects **and** that a plain click still
+  reaches tmux.
 - **`Ctrl+C` must stay SIGINT.** Do not make it copy-when-a-selection-exists. A swallowed
   interrupt on a runaway agent is much worse than one extra keystroke.
 - **Touch is a different world.** No shift, no right-click, no middle-click, and a bare terminal

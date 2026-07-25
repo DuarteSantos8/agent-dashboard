@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.1.0 — 2026-07-25
+
+Housekeeping release: the same app, laid out so that someone else can read it.
+
+- 🧱 **Split into modules.** The 300-line `server.js` is now a thin entry point plus `src/`
+  (config, allowlist, tmux, metadata, uploads, routes, WebSocket bridge), and the 1300-line
+  `public/app.js` became `public/js/` — deck, terminal, taskbar, store, settings, dialogs.
+  Still no bundler: the frontend is native ES modules, the backend plain CommonJS.
+- 🌍 **English throughout.** Every comment, dialog, button and error message. The interface used
+  to be German, which made the project needlessly awkward to contribute to.
+- 🔀 **The upload endpoint moved** from `POST /api/upload` to `POST /api/files/upload`, next to
+  the rest of the file API. The bundled frontend is the only client, but scripts that call it
+  directly need the new path.
+- 🏷️ Window titles read `C:\DECK\<agent>` instead of the author's own host name.
+
 ## v2.0.0 — 2026-07-24
 
 First public release under the name **AgentDeck**. The project started life as *agent-console*

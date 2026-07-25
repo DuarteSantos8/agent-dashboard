@@ -1,6 +1,6 @@
 {
   "name": "agentdeck",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Web mission control for persistent Claude/shell agents on a Linux host (tmux-backed)",
   "license": "MIT",
   "main": "server.js",
@@ -13,6 +13,7 @@
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
+    "dotenv": "^17.4.2",
     "express": "^4.21.2",
     "node-pty": "^1.0.0",
     "ws": "^8.18.0"

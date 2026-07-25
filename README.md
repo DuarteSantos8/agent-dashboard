@@ -4,7 +4,15 @@
 
 <br>
 
-**Mission control for the agents and shells running on your own machine.**
+**Terminals that survive the closed tab, the dropped VPN and a restart of the service — because they are real tmux sessions.**
+
+<p align="center">
+  <img src="docs/assets/agentdeck-demo.gif"
+       alt="Starting a Claude Code agent, closing its window, opening it again — the session kept running"
+       width="900">
+</p>
+
+<sub>Start a Claude agent · close the window · open it again — same session, still running.</sub>
 
 Start a shell or a Claude Code agent on your server, close the tab, walk away, come back on
 your phone — it is still there, still running, still where you left it. Every session is a
@@ -28,12 +36,6 @@ one Node process and a handful of static files.
 
 <br>
 
-<div align="center">
-<img src="assets/desktop.png" alt="Three live sessions on the AgentDeck desktop" width="900">
-</div>
-
-<br>
-
 ## Why
 
 Long-running agents do not fit the SSH-in-a-tab model. You start a Claude Code run, it works
@@ -43,6 +45,24 @@ check on it from the couch. With a plain `ssh` that run is gone.
 AgentDeck puts a thin browser layer on top of tmux instead. The browser is only a **viewer**:
 sessions live on the host, keep running when nothing is attached, and reattach instantly from
 any device on your network. Restarting the service does not kill them either.
+
+## ⚠️ Security — read this first
+
+AgentDeck has **no login of its own**. The only gate is an **IP allowlist**
+(`ALLOW_PREFIXES`). Anyone who reaches it from an allowed address can **open a root shell on
+your host** — which is to say, do anything.
+
+- **Never expose it to the internet.** No port forwarding, no public reverse proxy without your own auth in front.
+- Reach it over **LAN or VPN** only (WireGuard, Tailscale, …).
+- Set `ALLOW_PREFIXES` as **narrow as possible** — your LAN and VPN subnet, nothing else.
+  Unset means *every* private RFC-1918 range is allowed — that is the whole LAN, not just you.
+- Sessions run as the **user the service runs as**. The shipped unit says `User=root`, so that
+  is a root shell. Run it as a less privileged user if that is not what you want.
+- If you do put a reverse proxy in front (Traefik, nginx, Caddy), pair it with **real
+  authentication** (Authelia, Basic Auth, …) **and** keep it VPN-only.
+
+This is deliberate: the tool exists to hand you a root shell quickly. Treat the network as the
+security boundary and it is a fine trade. Treat it carelessly and it is a remote-root hole.
 
 ## Features
 
@@ -66,6 +86,9 @@ any device on your network. Restarting the service does not kill them either.
 
 <table>
 <tr>
+<td colspan="2"><img src="assets/desktop.png" alt="Three live sessions on the AgentDeck desktop"><br><sub><b>The deck</b> — three live sessions, dragged and sized the way you left them.</sub></td>
+</tr>
+<tr>
 <td width="50%"><img src="assets/files.png" alt="Built-in file manager"><br><sub><b>File manager</b> — upload, download, rename, drag onto a session.</sub></td>
 <td width="50%"><img src="assets/settings.png" alt="Settings dialog"><br><sub><b>Settings</b> — accent colour, font, cursor, CRT effects.</sub></td>
 </tr>
@@ -74,21 +97,6 @@ any device on your network. Restarting the service does not kill them either.
 <td width="50%"><img src="assets/mobile.png" alt="AgentDeck on a phone" width="230"><br><sub><b>On a phone</b> — same sessions, touch-friendly copy/paste.</sub></td>
 </tr>
 </table>
-
-## ⚠️ Security — read this first
-
-AgentDeck has **no login of its own**. The only gate is an **IP allowlist**
-(`ALLOW_PREFIXES`). Anyone who reaches it from an allowed address can **open a root shell on
-your host** — which is to say, do anything.
-
-- **Never expose it to the internet.** No port forwarding, no public reverse proxy without your own auth in front.
-- Reach it over **LAN or VPN** only (WireGuard, Tailscale, …).
-- Set `ALLOW_PREFIXES` as **narrow as possible** — your LAN and VPN subnet, nothing else.
-- If you do put a reverse proxy in front (Traefik, nginx, Caddy), pair it with **real
-  authentication** (Authelia, Basic Auth, …) **and** keep it VPN-only.
-
-This is deliberate: the tool exists to hand you a root shell quickly. Treat the network as the
-security boundary and it is a fine trade. Treat it carelessly and it is a remote-root hole.
 
 ## Requirements
 
@@ -102,6 +110,11 @@ security boundary and it is a fine trade. Treat it carelessly and it is a remote
 ```bash
 # 1) Dependencies
 apt update && apt install -y nodejs npm tmux build-essential python3 git
+
+# Node must be >= 18 — the version in older Debian/Ubuntu repos is not.
+node -v || true
+# If that prints < v18, install a current Node instead, e.g.:
+#   curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt install -y nodejs
 
 # 2) Get the code
 git clone https://github.com/DuarteSantos8/agentdeck.git /opt/agentdeck
@@ -123,7 +136,8 @@ node server.js
 
 ```bash
 cp agentdeck.service /etc/systemd/system/agentdeck.service
-$EDITOR /etc/systemd/system/agentdeck.service   # adjust WorkingDirectory / environment
+$EDITOR /etc/systemd/system/agentdeck.service   # adjust WorkingDirectory; the .env next to
+                                                # server.js is picked up automatically
 systemctl daemon-reload
 systemctl enable --now agentdeck
 ```
@@ -133,7 +147,9 @@ process is replaced. **Your tmux agents survive** and the fresh process reattach
 
 ## Configuration
 
-Everything is environment variables — see `.env.example`.
+Everything is environment variables — see `.env.example`. A `.env` file next to `server.js` is
+read on start; anything already set in the real environment (`Environment=` or `EnvironmentFile=`
+in the systemd unit) wins over it.
 
 | Variable           | Default              | What it does                                                                 |
 |--------------------|----------------------|------------------------------------------------------------------------------|
@@ -178,12 +194,45 @@ terminal opens the paste dialog — including camera/gallery upload.
 ## Project layout
 
 ```
-server.js            Express + WebSocket + tmux/PTY glue, file manager API
-public/index.html    Shell of the page
-public/app.js        Window manager, xterm wiring, dialogs
-public/style.css     The whole CRT look, driven by one accent colour
-agentdeck.service    systemd unit template
+server.js                  Entry point — HTTP server + WebSocket, ~15 lines
+src/config.js              Environment configuration and constants
+src/allowlist.js           The IP allowlist, as a function and as middleware
+src/tmux.js                Every tmux call the app makes (list, create, kill, capture)
+src/meta-store.js          Shared agent metadata, sanitised and written atomically
+src/uploads.js             Path guards and the streaming upload
+src/attach.js              WebSocket ↔ PTY ↔ "tmux attach"
+src/app.js                 Express app assembly
+src/routes/                sessions.js · meta.js · files.js
+
+public/index.html          Shell of the page
+public/style.css           The whole CRT look, driven by one accent colour
+public/js/main.js          Bootstrap: toolbar, polling, global paste
+public/js/deck.js          Window manager (open, focus, drag, maximise, geometry)
+public/js/terminal.js      xterm.js + WebSocket + the copy/paste and touch handling
+public/js/taskbar.js       Session chips, folders, chip menu, hover preview
+public/js/store.js         Agent metadata with server sync
+public/js/settings.js      Accent colour maths, fonts, effects
+public/js/file-manager.js  The file browser
+public/js/dialogs/         paste.js · copy.js · help.js · settings.js
+public/js/{api,bus,clipboard,dom,modal,toast,uploads}.js
+                           Small shared pieces
+
+agentdeck.service          systemd unit template
 ```
+
+The frontend is plain ES modules loaded straight by the browser — no bundler, no transpiler,
+no `npm run build`. Edit a file, reload the page.
+
+## Limitations
+
+- **Linux only.** It shells out to `tmux` and spawns a PTY; macOS is untested, Windows is out.
+- **Native install, no Docker image.** `node-pty` is compiled on the host, and the point of the
+  tool is to reach that host's shell — containerising it mostly gets in the way.
+- **Mainly tested on Chromium.** Firefox and Safari work in normal use, but the clipboard paths
+  differ per browser and get the least testing.
+- **Single user, no accounts.** There is no login, no per-user separation and no audit log —
+  see the Security section above.
+- **No TLS of its own.** Plain HTTP; put it behind a reverse proxy if you want HTTPS.
 
 ## Contributing
 
