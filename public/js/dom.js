@@ -2,6 +2,9 @@
 
 export const $ = id => document.getElementById(id);
 
+// tmux only knows agent-N — everywhere a human reads it, it is "Agent N".
+export const prettyName = name => String(name).replace(/^agent-/, 'Agent ');
+
 export const esc = s => String(s).replace(/[&<>"]/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 

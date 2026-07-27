@@ -7,6 +7,10 @@ const { ipAllowed } = require('./allowlist');
 
 const MAX_COLS = 500;
 const MAX_ROWS = 200;
+// An attached-but-idle agent sends nothing for minutes at a time, which reverse proxies and
+// mobile networks read as a dead connection and cut. A ping every 25s keeps it alive, and a
+// client that stops answering two of them in a row is gone — drop it instead of leaking a PTY.
+const PING_MS = 25000;
 const clamp = (value, max, fallback) => Math.min(max, parseInt(value, 10) || fallback);
 
 function attachWebSocket(server) {
@@ -38,7 +42,18 @@ function attachWebSocket(server) {
       } catch { /* malformed frame — ignore */ }
     });
 
-    ws.on('close', () => { try { term.kill(); } catch { /* already gone */ } });
+    let alive = true;
+    ws.on('pong', () => { alive = true; });
+    const heartbeat = setInterval(() => {
+      if (!alive) return ws.terminate();
+      alive = false;
+      ws.ping();
+    }, PING_MS);
+
+    ws.on('close', () => {
+      clearInterval(heartbeat);
+      try { term.kill(); } catch { /* already gone */ }
+    });
   });
 
   return wss;

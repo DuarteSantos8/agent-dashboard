@@ -1,6 +1,6 @@
 {
   "name": "agentdeck",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Web mission control for persistent Claude/shell agents on a Linux host (tmux-backed)",
   "license": "MIT",
   "main": "server.js",

@@ -10,14 +10,21 @@ function tmux(args) {
   });
 }
 
+// One entry per SESSION, not per pane: splitting a pane inside tmux must not turn one
+// agent into two chips. The filter keeps the active pane of the active window — the one
+// whose command the user actually sees when they attach.
 async function listSessions() {
   try {
-    const out = await tmux(['list-panes', '-a', '-F',
-      '#{session_name}\t#{session_created}\t#{session_attached}\t#{pane_current_command}\t#{pane_pid}']);
-    return out.trim().split('\n').filter(Boolean).map(line => {
+    const out = await tmux(['list-panes', '-a',
+      '-f', '#{&&:#{pane_active},#{window_active}}',
+      '-F', '#{session_name}\t#{session_created}\t#{session_attached}\t#{pane_current_command}\t#{pane_pid}']);
+    const byName = new Map();
+    for (const line of out.trim().split('\n').filter(Boolean)) {
       const [name, created, attached, cmd, pid] = line.split('\t');
-      return { name, created: Number(created) * 1000, attached: attached !== '0', cmd, pid: Number(pid) };
-    }).filter(s => SESSION_RE.test(s.name));
+      if (!SESSION_RE.test(name) || byName.has(name)) continue;
+      byName.set(name, { name, created: Number(created) * 1000, attached: attached !== '0', cmd, pid: Number(pid) });
+    }
+    return [...byName.values()];
   } catch (e) {
     if (/no server running|No such file/i.test(e.message)) return []; // no session yet → no tmux server
     throw e;
@@ -42,7 +49,18 @@ async function nextFreeName() {
   return SESSION_PREFIX + n;
 }
 
-async function createSession({ claude = false } = {}) {
+// Two browsers pressing "New agent" at the same moment would both be handed the same free
+// number and the second new-session would fail as a duplicate. Creation is cheap and rare,
+// so it is simply serialised: each call waits for the one before it.
+let pending = Promise.resolve();
+
+function createSession(opts = {}) {
+  const next = pending.then(() => spawnSession(opts), () => spawnSession(opts));
+  pending = next.catch(() => {}); // a failed create must not poison the queue
+  return next;
+}
+
+async function spawnSession({ claude = false } = {}) {
   const name = await nextFreeName();
   await tmux(['new-session', '-d', '-s', name, '-x', '220', '-y', '50']);
   await applyOptions();

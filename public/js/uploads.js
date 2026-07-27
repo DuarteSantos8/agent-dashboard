@@ -15,7 +15,7 @@ export function namedFile(file) {
 export function uploadFile(file, opts = {}) {
   file = namedFile(file);
   return new Promise(resolve => {
-    const t = toast(`⇪ ${file.name} …`);
+    const t = toast(`${file.name} — uploading…`);
     const xhr = new XMLHttpRequest();
     xhr.open('POST', api.uploadUrl(file.name, opts.dir));
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -28,19 +28,19 @@ export function uploadFile(file, opts = {}) {
     };
 
     xhr.upload.onprogress = e => {
-      if (e.lengthComputable) t.textContent = `⇪ ${file.name} ${Math.round(e.loaded / e.total * 100)}%`;
+      if (e.lengthComputable) t.textContent = `${file.name} — ${Math.round(e.loaded / e.total * 100)}%`;
     };
     xhr.onload = () => {
       let r = {};
       try { r = JSON.parse(xhr.responseText); } catch { /* non-JSON error page */ }
       if (xhr.status === 200 && r.path) {
         if (opts.onPath) opts.onPath(r.path);
-        done(true, `✓ ${r.path}`, 'ok');
+        done(true, r.path, 'ok');
       } else {
-        done(false, `✗ ${file.name}: ${r.error || 'HTTP ' + xhr.status}`, 'err');
+        done(false, `${file.name}: ${r.error || 'HTTP ' + xhr.status}`, 'err');
       }
     };
-    xhr.onerror = () => done(false, `✗ ${file.name}: network error`, 'err');
+    xhr.onerror = () => done(false, `${file.name}: network error`, 'err');
     xhr.send(file);
   });
 }

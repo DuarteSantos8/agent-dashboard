@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { Router } = require('express');
 const { UPLOAD_DIR } = require('../config');
-const { resolveSafe, realpathInside, sanitizeName, receive } = require('../uploads');
+const { resolveSafe, resolveExisting, sanitizeName, receive } = require('../uploads');
 
 const router = Router();
 const bad = (res, e) => res.status(400).json({ error: e.message });
@@ -11,7 +11,7 @@ const bad = (res, e) => res.status(400).json({ error: e.message });
 // Directory listing: folders first, then files, each sorted by name.
 router.get('/', (req, res) => {
   try {
-    const dir = resolveSafe(req.query.path);
+    const dir = resolveExisting(req.query.path);
     const entries = fs.readdirSync(dir, { withFileTypes: true }).map(d => {
       try {
         const st = fs.statSync(path.join(dir, d.name));
@@ -28,7 +28,8 @@ router.post('/mkdir', (req, res) => {
   try {
     const name = sanitizeName(req.body && req.body.name);
     if (!name) return res.status(400).json({ error: 'Name missing' });
-    fs.mkdirSync(resolveSafe(path.join(String((req.body && req.body.path) || ''), name)));
+    const parent = resolveExisting((req.body && req.body.path) || ''); // the new dir does not exist yet
+    fs.mkdirSync(resolveSafe(path.join(path.relative(UPLOAD_DIR, parent), name)));
     res.json({ ok: true });
   } catch (e) {
     res.status(400).json({ error: e.code === 'EEXIST' ? 'Already exists' : e.message });
@@ -38,7 +39,7 @@ router.post('/mkdir', (req, res) => {
 // Rename in place — the entry stays in its directory.
 router.post('/rename', (req, res) => {
   try {
-    const from = resolveSafe(req.body && req.body.path);
+    const from = resolveExisting(req.body && req.body.path);
     if (from === UPLOAD_DIR) return res.status(400).json({ error: 'Cannot rename the root' });
     const name = sanitizeName(req.body && req.body.name);
     if (!name) return res.status(400).json({ error: 'Name missing' });
@@ -51,8 +52,7 @@ router.post('/rename', (req, res) => {
 
 router.get('/download', (req, res) => {
   try {
-    const target = resolveSafe(req.query.path);
-    realpathInside(target);
+    const target = resolveExisting(req.query.path);
     if (fs.statSync(target).isDirectory())
       return res.status(400).json({ error: 'Directories cannot be downloaded' });
     res.download(target);
@@ -62,7 +62,7 @@ router.get('/download', (req, res) => {
 // Delete a file, or a directory with everything in it. The root itself is off limits.
 router.delete('/', (req, res) => {
   try {
-    const target = resolveSafe(req.body && req.body.path);
+    const target = resolveExisting(req.body && req.body.path);
     if (target === UPLOAD_DIR) return res.status(400).json({ error: 'Cannot delete the root' });
     fs.rmSync(target, { recursive: true, force: true });
     res.json({ ok: true });

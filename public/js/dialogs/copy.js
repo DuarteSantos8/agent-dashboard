@@ -3,21 +3,23 @@
 // So the scrollback is fetched with capture-pane into a read-only textarea, where a part can
 // be selected by hand or everything copied with one tap.
 import { createModal } from '../modal.js';
+import { prettyName } from '../dom.js';
+import { icon } from '../icons.js';
 import { api } from '../api.js';
 import { writeClipboard } from '../clipboard.js';
 
 const modal = createModal({
   id: 'copy-modal',
-  boxClass: 'copy-box',
+  boxClass: 'panel copy-box',
   html: `
-    <div class="copy-head">
-      <span>⧉ COPY ← <span id="copy-target"></span></span>
-      <button class="win-btn" data-close title="Close">✕</button>
+    <div class="panel-head">
+      <h2 class="panel-title">Copy from <span class="panel-target" id="copy-target"></span></h2>
+      <button class="icon-btn" data-close aria-label="Close">${icon('close', 16)}</button>
     </div>
-    <textarea id="copy-text" readonly spellcheck="false"></textarea>
-    <div class="copy-actions">
-      <span class="dim" id="copy-hint">Long press the text to select — or copy all of it below.</span>
-      <button class="btn" id="copy-all">[ COPY ALL ]</button>
+    <textarea id="copy-text" class="mono-area" readonly spellcheck="false" data-autofocus></textarea>
+    <div class="panel-foot">
+      <span class="foot-hint" id="copy-hint">Long press the text to select — or copy all of it.</span>
+      <button class="btn btn-primary" id="copy-all">Copy all</button>
     </div>`,
 });
 
@@ -28,15 +30,15 @@ modal.onClose(() => { target = null; });
 
 export async function openCopyDialog(name) {
   target = name;
-  modal.$('#copy-target').textContent = name.toUpperCase();
-  hint.textContent = 'Long press the text to select — or copy all of it below.';
+  modal.$('#copy-target').textContent = prettyName(name);
+  hint.textContent = 'Long press the text to select — or copy all of it.';
   hint.style.color = '';
-  text.value = '… loading …';
+  text.value = 'Loading…';
   modal.open();
 
   let captured = '';
   try { captured = await api.capture(name); }
-  catch { text.value = '✗ Could not load the contents.'; return; }
+  catch { text.value = 'Could not load the contents.'; return; }
   if (target !== name) return;                   // switched or closed in the meantime
   text.value = captured.replace(/\n+$/, '') + '\n';
   text.scrollTop = text.scrollHeight;            // jump to the most recent line
@@ -44,6 +46,6 @@ export async function openCopyDialog(name) {
 
 modal.$('#copy-all').addEventListener('click', async () => {
   const ok = await writeClipboard(text.value);
-  hint.textContent = ok ? '✓ Copied to the clipboard.' : '✗ Copying blocked — select the text by hand.';
-  hint.style.color = ok ? 'var(--green)' : 'var(--red)';
+  hint.textContent = ok ? 'Copied to the clipboard.' : 'Copying blocked — select the text by hand.';
+  hint.style.color = ok ? 'var(--accent)' : 'var(--danger)';
 });

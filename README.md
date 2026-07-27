@@ -21,7 +21,7 @@ one Node process and a handful of static files.
 
 <br>
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-39ff6e?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0a84ff?style=flat-square)](LICENSE)
 ![Self-hosted](https://img.shields.io/badge/self--hosted-%F0%9F%8F%A0-60a5fa?style=flat-square)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A518-5FA04E?style=flat-square&logo=node.js&logoColor=white)
 ![tmux](https://img.shields.io/badge/tmux-backed-1BB91F?style=flat-square&logo=tmux&logoColor=white)
@@ -69,32 +69,40 @@ security boundary and it is a fine trade. Treat it carelessly and it is a remote
 - **Persistent sessions** — every terminal is a tmux session on a dedicated socket. Close the
   tab, reboot your laptop, lose the network: the agent keeps working and you reattach where it left off.
 - **Real terminals** — xterm.js over a WebSocket into a PTY. Full colour, resizing, mouse, TUIs.
-- **A window manager, not a tab strip** — drag, resize, maximise, cascade. Position and size are
-  remembered per agent, so your deck looks the same tomorrow.
+- **A window manager, not a tab strip** — drag, resize, maximise, snap, tile, cascade. Position,
+  size and which windows were open are remembered, so a reload puts your deck back as it was.
+- **Command palette** — `Ctrl+Shift+K` (`⌘K` on macOS) fuzzy-finds every session and every
+  action: open, rename, snap, kill, files, accent, help. Nothing is buried in a menu.
 - **One click for a new Claude agent** — spawns a shell and starts the [Claude Code CLI](https://claude.com/claude-code) in it. When Claude exits you still have the shell.
 - **Terminal-native copy & paste** — drag to select and it is on your clipboard; `Ctrl+V`,
   right-click and middle-click paste. `Ctrl+C` stays SIGINT, always. On phones, where none of
   that exists, dedicated copy and paste dialogs take over.
+- **Actually usable on a phone** — full-screen terminals, swipe to scroll, long-press to paste,
+  and a key bar for Esc, Tab, Shift+Tab, Ctrl and the arrows, because a software keyboard has
+  none of them. The dock and key bar stay above the keyboard instead of under it.
 - **File manager** — browse, upload, download, rename, create and delete folders under one root.
   Drag a file onto a terminal and its path is typed into the session.
 - **Images straight into the agent** — paste a screenshot from the clipboard and it is uploaded,
   with the path typed into the session, ready for Claude to read.
 - **Colour-coded agents, shared across devices** — names, colours and folders live on the server,
   so your phone shows the same deck as your desktop.
-- **Themable** — one accent colour drives the whole palette (CRT scanlines and glow optional).
-- **Mobile-aware** — full-screen terminals, swipe to scroll, long-press to paste.
+- **Themable** — one accent colour drives the whole palette; CRT scanlines and glow are still
+  in there for anyone who wants them, one switch away.
 
 <table>
 <tr>
-<td colspan="2"><img src="assets/desktop.png" alt="Three live sessions on the AgentDeck desktop"><br><sub><b>The deck</b> — three live sessions, dragged and sized the way you left them.</sub></td>
+<td colspan="2"><img src="assets/desktop.png" alt="Three live sessions on the AgentDeck desktop"><br><sub><b>The deck</b> — three named, colour-coded sessions, sized the way you left them.</sub></td>
 </tr>
 <tr>
+<td width="50%"><img src="assets/palette.png" alt="The command palette"><br><sub><b>Command palette</b> — every session and every action, one keystroke away.</sub></td>
 <td width="50%"><img src="assets/files.png" alt="Built-in file manager"><br><sub><b>File manager</b> — upload, download, rename, drag onto a session.</sub></td>
-<td width="50%"><img src="assets/settings.png" alt="Settings dialog"><br><sub><b>Settings</b> — accent colour, font, cursor, CRT effects.</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="assets/amber.png" alt="Amber theme"><br><sub><b>Any accent</b> — the palette is derived from a single colour.</sub></td>
-<td width="50%"><img src="assets/mobile.png" alt="AgentDeck on a phone" width="230"><br><sub><b>On a phone</b> — same sessions, touch-friendly copy/paste.</sub></td>
+<td width="50%"><img src="assets/settings.png" alt="Appearance dialog"><br><sub><b>Appearance</b> — accent, font, cursor, effects. Applies live.</sub></td>
+<td width="50%"><img src="assets/amber.png" alt="The same deck on an amber accent"><br><sub><b>Any accent</b> — the whole palette is derived from one colour.</sub></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><img src="assets/mobile.png" alt="AgentDeck on a phone" width="300"><br><sub><b>On a phone</b> — the same sessions, plus the keys the keyboard is missing.</sub></td>
 </tr>
 </table>
 
@@ -176,45 +184,69 @@ browser ──WebSocket──> node ──PTY──> tmux attach ──> agent-1
 - Static assets (xterm.js) are served straight from `node_modules` — no bundler, no build.
 - Agent metadata lives in `DATA_DIR/meta.json` and is written atomically, so every device sees
   the same names, colours and folders.
+- The socket is pinged every 25 s. An attached but idle agent sends nothing for minutes, which
+  a reverse proxy or a mobile network is happy to call a dead connection and cut.
 
 ### Keyboard
 
 | Keys | Action |
 |------|--------|
+| `Ctrl+Shift+K` / `⌘K` | Command palette — every session and every action |
+| `Ctrl+Shift+1…9` | Jump to session 1…9 |
+| `Esc` | Close the palette, a menu or a dialog |
 | Drag with the mouse | Select — copied to the clipboard on release |
 | `Ctrl+Shift+C` / `Cmd+C` | Copy the selection |
 | `Ctrl+V`, right-click, middle-click | Paste (text or image) |
 | `Ctrl+Shift+V` | Native browser paste (works over plain http too) |
 | `Ctrl+C` | Always SIGINT — never hijacked for copying |
-| `Ctrl+Shift+1…9` | Jump to session 1…9 |
 
-On touch devices the title bar gets ⧉ (copy) and ⇪ (paste) buttons, and a long press on the
-terminal opens the paste dialog — including camera/gallery upload.
+`Ctrl+K` is deliberately left alone: it kills the line in every shell. That is why the palette
+sits on `Ctrl+Shift+K` everywhere except macOS, where `⌘K` is free.
+
+### On a phone
+
+The title bar gains ⧉ (copy) and ⇪ (paste) buttons, a long press on the terminal opens the
+paste dialog — camera and gallery included — and a key bar appears above the dock with the keys
+a software keyboard does not have:
+
+| Key | |
+|-----|-|
+| `esc` `⇥` `⇧⇥` | Escape, Tab and Shift+Tab — `⇧⇥` is what cycles the permission mode in Claude Code |
+| `ctrl` | Sticky: tap it, then the key it applies to |
+| `←` `↓` `↑` `→` | Arrows, with Ctrl held if `ctrl` is lit |
+| `^C` `^D` | Interrupt and end-of-input |
 
 ## Project layout
 
 ```
 server.js                  Entry point — HTTP server + WebSocket, ~15 lines
+
 src/config.js              Environment configuration and constants
 src/allowlist.js           The IP allowlist, as a function and as middleware
+src/app.js                 Express app assembly
 src/tmux.js                Every tmux call the app makes (list, create, kill, capture)
+src/attach.js              WebSocket ↔ PTY ↔ "tmux attach", with the keepalive
 src/meta-store.js          Shared agent metadata, sanitised and written atomically
 src/uploads.js             Path guards and the streaming upload
-src/attach.js              WebSocket ↔ PTY ↔ "tmux attach"
-src/app.js                 Express app assembly
 src/routes/                sessions.js · meta.js · files.js
 
 public/index.html          Shell of the page
-public/style.css           The whole CRT look, driven by one accent colour
-public/js/main.js          Bootstrap: toolbar, polling, global paste
-public/js/deck.js          Window manager (open, focus, drag, maximise, geometry)
-public/js/terminal.js      xterm.js + WebSocket + the copy/paste and touch handling
-public/js/taskbar.js       Session chips, folders, chip menu, hover preview
+public/style.css           The whole interface, derived from one accent colour
+
+public/js/main.js          Bootstrap: toolbar, polling, global paste, viewport insets
+public/js/deck.js          Window manager — open, focus, drag, snap, geometry, restore
+public/js/terminal.js      xterm.js + WebSocket + copy/paste, mouse and touch handling
+public/js/taskbar.js       Session chips, groups, chip menu, hover preview
+public/js/palette.js       Command palette: fuzzy search over sessions and actions
+public/js/keybar.js        The on-screen Esc/Tab/Ctrl/arrow keys for phones
+public/js/file-manager.js  The file browser
 public/js/store.js         Agent metadata with server sync
 public/js/settings.js      Accent colour maths, fonts, effects
-public/js/file-manager.js  The file browser
+public/js/ui.js            Ask/confirm sheets and the popover menu
+public/js/modal.js         One dialog primitive: stacking, focus trap, Escape
+public/js/icons.js         The inline SVG icon set
 public/js/dialogs/         paste.js · copy.js · help.js · settings.js
-public/js/{api,bus,clipboard,dom,modal,toast,uploads}.js
+public/js/{api,bus,clipboard,dom,toast,uploads}.js
                            Small shared pieces
 
 agentdeck.service          systemd unit template

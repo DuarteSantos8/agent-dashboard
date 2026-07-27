@@ -1,57 +1,82 @@
 import { createModal } from '../modal.js';
+import { icon } from '../icons.js';
+import { IS_MAC } from '../dom.js';
 
-const rows = pairs => pairs.map(([keys, what]) => `<span>${keys}</span><span>${what}</span>`).join('');
+// The palette hint is computed here rather than imported: palette.js opens this dialog,
+// and a module cycle for one string is not worth it.
+const PAL = IS_MAC ? '⌘ + K' : 'Ctrl + ⇧ + K';
+
+const keys = str => str.split(' + ').map(k => `<kbd>${k}</kbd>`).join('<span class="kbd-plus">+</span>');
+
+const rows = pairs => pairs.map(([left, what, isKey = true]) =>
+  `<div class="help-row"><span class="help-key">${isKey ? keys(left) : left}</span><span class="help-what">${what}</span></div>`).join('');
 
 const modal = createModal({
   id: 'help-modal',
-  boxClass: 'set-box help-box',
+  boxClass: 'panel panel-wide',
   html: `
-    <div class="set-head">
-      <span>? HELP — HOW TO DRIVE THIS</span>
-      <button class="win-btn" data-close title="Close">✕</button>
+    <div class="panel-head">
+      <h2 class="panel-title">Help</h2>
+      <button class="icon-btn" data-close aria-label="Close">${icon('close', 16)}</button>
     </div>
-    <div class="set-body">
-      <div class="cm-sec">WINDOWS</div>
-      <div class="help-grid">
+    <div class="panel-body">
+      <section class="grp">
+        <h3 class="grp-title">Getting around</h3>
         ${rows([
-          ['Drag the title', 'Move the window (corner: resize)'],
-          ['Double-click / ▢', 'Maximise ↔ restore'],
-          ['✕', 'Close the window — the session keeps running'],
-          ['KILL', 'End the session for real'],
+          [PAL, 'Command palette — every session and every action'],
+          ['Ctrl + ⇧ + 1…9', 'Open or focus session 1…9'],
+          ['Esc', 'Close the palette, a menu or a dialog'],
         ])}
-        <span class="dim" style="grid-column:1/-1">Position and size are remembered per agent.</span>
-      </div>
-      <div class="cm-sec">COPY &amp; PASTE — like a real terminal</div>
-      <div class="help-grid">
+      </section>
+
+      <section class="grp">
+        <h3 class="grp-title">Windows</h3>
         ${rows([
-          ['Drag with the mouse', 'Select text → copied straight away'],
-          ['Click (no drag)', 'Goes to tmux — pane selection, clicks in TUIs'],
-          ['Ctrl+Shift+C', 'Copy the selection (macOS: Cmd+C too)'],
-          ['Ctrl+C', 'Stays SIGINT — aborts the command, never copies'],
-          ['Ctrl+V / right click', 'Paste (text or image)'],
-          ['Middle click', 'Paste'],
-          ['Ctrl+Shift+V', 'Paste natively — works over plain http too'],
-          ['Phone: ⧉ / ⇪', 'Copy dialog (scrollback) / paste dialog'],
-          ['Phone: long press', 'Paste dialog (text, image, file)'],
+          ['Drag the title bar', 'Move the window', false],
+          ['Drag to an edge', 'Snap to the left half, right half or full screen', false],
+          ['Double-click the title', 'Maximise ↔ restore', false],
+          ['Bottom-right corner', 'Resize', false],
         ])}
-        <span class="dim" style="grid-column:1/-1">An image in the clipboard is uploaded and its path typed into the session.</span>
-      </div>
-      <div class="cm-sec">KEYBOARD</div>
-      <div class="help-grid">
+        <p class="grp-note">Closing a window detaches only — the session keeps running on the host.
+          Position and size are remembered per agent.</p>
+      </section>
+
+      <section class="grp">
+        <h3 class="grp-title">Copy &amp; paste — like a real terminal</h3>
         ${rows([
-          ['Ctrl+Shift+1…9', 'Open / focus session 1…9'],
-          ['Esc', 'Close a menu or dialog'],
+          ['Drag with the mouse', 'Select text → copied straight away', false],
+          ['Click (no drag)', 'Goes to tmux — pane selection, clicks in TUIs', false],
+          ['Ctrl + ⇧ + C', 'Copy the selection (macOS: ⌘ C too)'],
+          ['Ctrl + C', 'Stays SIGINT — aborts the command, never copies'],
+          ['Ctrl + V', 'Paste text or an image'],
+          ['Right click / middle click', 'Paste', false],
+          ['Ctrl + ⇧ + V', 'Paste natively — works over plain http too'],
         ])}
-      </div>
-      <div class="cm-sec">TASKBAR &amp; FILES</div>
-      <div class="help-grid">
+        <p class="grp-note">An image in the clipboard is uploaded and its path typed into the session.</p>
+      </section>
+
+      <section class="grp">
+        <h3 class="grp-title">Touch</h3>
         ${rows([
-          ['⋯ on a chip', 'Rename the agent, pick a colour, put it in a folder'],
-          ['Hover a chip', 'Live preview of the last terminal lines'],
-          ['● on a chip', 'New output in a window that is not focused'],
-          ['Drag &amp; drop', 'File onto a window = upload + path typed in'],
+          ['Tap the terminal', 'Focus it and bring up the keyboard', false],
+          ['Long press the terminal', 'Paste dialog — text, image or file', false],
+          ['Swipe up / down', 'Scroll the tmux history', false],
+          ['Title bar buttons', 'Copy the screen, paste, kill, close', false],
+          ['Key bar', 'Esc, Tab, ⇧Tab, Ctrl and arrows — the keys a phone has not got', false],
         ])}
-      </div>
+        <p class="grp-note">Tap <b>ctrl</b> once and it stays lit until the next key uses it.
+          <b>⇧⇥</b> is what cycles the permission mode in Claude Code.</p>
+      </section>
+
+      <section class="grp">
+        <h3 class="grp-title">Dock &amp; files</h3>
+        ${rows([
+          ['Chip menu', 'Rename the agent, pick a colour, group it, kill it', false],
+          ['Hover a chip', 'Live preview of the last terminal lines', false],
+          ['Dot on a chip', 'New output in a window that is not focused', false],
+          ['Drag &amp; drop a file', 'Onto a window: uploaded, path typed in', false],
+        ])}
+      </section>
     </div>`,
 });
 

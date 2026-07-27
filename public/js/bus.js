@@ -16,4 +16,5 @@ export const EVENTS = {
   REFRESH: 'refresh',   // session list or metadata changed — re-poll and re-render
   ACTIVITY: 'activity', // (name) new output in a session
   FOCUS: 'focus',       // (name) a window got focus
+  PALETTE: 'palette',   // open the command palette (the terminal grabs the keystroke first)
 };

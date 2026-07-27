@@ -3,9 +3,11 @@
 // xterm.js and the fit addon come from /vendor as globals (no bundler in this project).
 import { settings, fontStack, terminalTheme } from './settings.js';
 import { copySelection, smartPaste } from './clipboard.js';
-import { IS_MAC } from './dom.js';
+import { IS_MAC, isTouch } from './dom.js';
+import * as bus from './bus.js';
 
-const OPEN = 1; // WebSocket.OPEN
+const OPEN = 1;   // WebSocket.OPEN
+const CLOSED = 3; // WebSocket.CLOSED
 
 export function createTerminalView(name, mount, hooks = {}) {
   const term = new Terminal({
@@ -22,7 +24,37 @@ export function createTerminalView(name, mount, hooks = {}) {
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(mount);
-  fit.fit();
+
+  // The fit addon picks the column count from the cell width it can measure at the time —
+  // but the terminal font often resolves only after the first paint, and the real glyphs are
+  // wider than the fallback's. The grid then sticks out of its box and the right-most column
+  // is clipped, so you lose the last character of every full-width line. Measure what was
+  // actually painted and hand the column back.
+  const trimOverflow = () => {
+    const screen = mount.querySelector('.xterm-screen');
+    if (!screen) return false;
+    const style = getComputedStyle(mount);
+    const available = mount.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    // Over by more than a pixel means a whole column too many. Sub-pixel overhang is left
+    // alone — dropping a column for that would waste more room than it saves.
+    if (screen.getBoundingClientRect().width <= available + 1.5 || term.cols <= 2) return false;
+    term.resize(term.cols - 1, term.rows);
+    return true;
+  };
+
+  // Re-measure after the paint, and again once the font set has settled — whichever pass
+  // finds the extra column has to tell tmux about the narrower screen.
+  const recheck = () => { if (trimOverflow()) sendResize(); };
+
+  const fitTight = () => {
+    fit.fit();
+    trimOverflow();
+    requestAnimationFrame(recheck);
+    setTimeout(recheck, 150);
+  };
+
+  fitTight();
+  document.fonts?.ready.then(recheck).catch(() => { /* no font API — the passes above cover it */ });
 
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/ws?session=${name}&cols=${term.cols}&rows=${term.rows}`);
@@ -39,6 +71,20 @@ export function createTerminalView(name, mount, hooks = {}) {
     send({ t: 'r', c: term.cols, r: term.rows });
   };
 
+  // The window is still being laid out when the socket is requested, so the cols/rows in the
+  // URL can be a guess — and any resize sent while the socket was still connecting was
+  // dropped by send(). Re-measure and state the real size the moment we can actually talk.
+  //
+  // Getting this wrong is not cosmetic: tmux paints for the size it believes the client has,
+  // and its repaint ends in a run of "clear line + newline" for every row it thinks is left.
+  // If xterm is shorter than that, those newlines scroll the top of the screen away — and
+  // with scrollback owned by tmux (scrollback: 0 here) it is simply gone. That is what made
+  // a session opened on the phone come up blank after being started on a desktop.
+  ws.onopen = () => {
+    fitTight();
+    sendResize();
+  };
+
   ws.onmessage = e => {
     term.write(e.data);
     if (Date.now() > quietUntil && hooks.onActivity) hooks.onActivity();
@@ -47,12 +93,15 @@ export function createTerminalView(name, mount, hooks = {}) {
   term.onData(d => sendInput(d));
 
   const view = {
-    name, term, fit: () => fit.fit(), sendResize, sendInput,
+    name, term, fit: fitTight, sendResize, sendInput,
     paste: text => term.paste(text),
     focus: () => term.focus(),
     hasSelection: () => term.hasSelection(),
     getSelection: () => term.getSelection(),
     isConnected: () => ws.readyState === OPEN,
+    // Distinct from !isConnected(): a socket that is still opening is not dead yet, and
+    // reconnecting it would cancel a perfectly good attempt.
+    isDead: () => ws.readyState === CLOSED,
     restyle() {
       Object.assign(term.options, {
         fontSize: settings.fontSize,
@@ -61,7 +110,7 @@ export function createTerminalView(name, mount, hooks = {}) {
         cursorBlink: settings.cursorBlink,
         theme: terminalTheme(),
       });
-      fit.fit(); // cell metrics change with the font
+      fitTight(); // cell metrics change with the font
       sendResize();
     },
     dispose() {
@@ -80,6 +129,8 @@ export function createTerminalView(name, mount, hooks = {}) {
     const key = ev.key.toLowerCase();
 
     if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      // Cmd+K is free on macOS; Ctrl+K is not (readline kills the line), hence the split.
+      if (key === 'k') { ev.preventDefault(); bus.emit(bus.EVENTS.PALETTE); return false; }
       // Cmd+C only with a selection — without one the key should pass through untouched.
       // Cmd+V stays native: xterm listens for the paste event and respects bracketed paste.
       if (key === 'c' && term.hasSelection()) { ev.preventDefault(); copySelection(view); return false; }
@@ -89,6 +140,7 @@ export function createTerminalView(name, mount, hooks = {}) {
     if (ev.ctrlKey && ev.shiftKey) {
       const digit = /^Digit([1-9])$/.exec(ev.code); // Ctrl+Shift+1…9: switch session
       if (digit && hooks.onSelectIndex) { ev.preventDefault(); hooks.onSelectIndex(Number(digit[1]) - 1); return false; }
+      if (key === 'k' || key === 'p') { ev.preventDefault(); bus.emit(bus.EVENTS.PALETTE); return false; }
       if (key === 'c') { ev.preventDefault(); copySelection(view); return false; }
       if (key === 'v') return true; // native browser paste — works over plain http too
     }
@@ -116,8 +168,10 @@ export function createTerminalView(name, mount, hooks = {}) {
     paste();
   });
 
-  attachMouseSelection(view, mount, hooks);
-  attachTouchGestures(view, mount, hooks);
+  // A touch device has no mouse to disambiguate, and the drag interception below would
+  // swallow the tap that is supposed to open the software keyboard.
+  if (isTouch()) attachTouchGestures(view, mount, hooks);
+  else attachMouseSelection(view, mount, hooks);
 
   return view;
 }
@@ -232,7 +286,18 @@ function attachTouchGestures(view, mount, hooks) {
     }
   }, { passive: true });
 
-  const end = () => { startY = null; cancelLongPress(); };
-  mount.addEventListener('touchend', end, { passive: true });
-  mount.addEventListener('touchcancel', end, { passive: true });
+  // A tap that neither scrolled nor turned into a long press means "type here": focus the
+  // terminal so the software keyboard comes up. This has to happen inside the touch handler
+  // to still count as a user gesture — iOS ignores a focus() call outside one.
+  mount.addEventListener('touchend', e => {
+    const tapped = timer !== null;
+    cancelLongPress();
+    startY = null;
+    if (!tapped) return;
+    if (hooks.onFocusRequest) hooks.onFocusRequest();
+    view.focus();
+    e.preventDefault(); // no synthesized mouse click afterwards
+  });
+
+  mount.addEventListener('touchcancel', () => { startY = null; cancelLongPress(); }, { passive: true });
 }

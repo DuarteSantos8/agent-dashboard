@@ -2,38 +2,76 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0b0e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="AgentDeck — persistent terminals for Claude and shell agents.">
 <title>AgentDeck</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a84ff'/%3E%3Cpath d='M10 11.5l4.5 4.5L10 20.5M17.5 21h5' stroke='%23fff' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="crt"></div>
+<div id="crt" aria-hidden="true"></div>
 
 <header id="topbar">
-  <pre id="logo">
- ▄▀█ █▀▀ █▀▀ █▄░█ ▀█▀   █▀▄ █▀▀ █▀▀ █▄▀
- █▀█ █▄█ ██▄ █░▀█ ░█░   █▄▀ ██▄ █▄▄ █░█</pre>
-  <div id="topbar-info">
-    <span class="dim">HOST</span> <span id="host"></span>
-    <span class="dim">│ SESSIONS</span> <span id="session-count">0</span>
-    <span class="dim">│</span> <span id="clock"></span>
+  <div class="brand">
+    <span class="brand-mark" data-icon="chevron" data-icon-size="18"></span>
+    <span class="brand-name">AgentDeck</span>
   </div>
-  <div id="topbar-buttons">
-    <button class="btn" id="btn-new-shell">[ + NEW SHELL ]</button>
-    <button class="btn btn-claude" id="btn-new-claude">[ + NEW CLAUDE AGENT ]</button>
-    <button class="btn" id="btn-files" title="File manager — browse the upload directory, create folders, upload and download files (dropping a file on a terminal window still uploads it directly)">[ ▣ FILE MANAGER ]</button>
-    <button class="btn" id="btn-settings" title="Settings — colour scheme, font, cursor, effects">[ ⚙ ]</button>
-    <button class="btn" id="btn-help" title="Help — keyboard and mouse">[ ? ]</button>
+
+  <button id="btn-palette" class="omni" title="Search sessions and run commands">
+    <span class="omni-ic" data-icon="search"></span>
+    <span class="omni-label">Search sessions or run a command</span>
+    <span class="omni-short">Search</span>
+    <kbd class="omni-kbd" id="palette-kbd"></kbd>
+  </button>
+
+  <div class="top-actions">
+    <button class="btn btn-primary" id="btn-new-claude" data-icon="agent">
+      <span class="btn-label">New agent</span>
+    </button>
+    <button class="btn" id="btn-new-shell" data-icon="terminal">
+      <span class="btn-label">New shell</span>
+    </button>
+    <span class="v-sep" aria-hidden="true"></span>
+    <button class="icon-btn" id="btn-layout" data-icon="tile" data-popover-anchor aria-label="Arrange windows" title="Arrange windows"></button>
+    <button class="icon-btn" id="btn-files" data-icon="folder" aria-label="Files" title="Files — browse, upload and download the shared upload directory"></button>
+    <button class="icon-btn" id="btn-settings" data-icon="sliders" aria-label="Appearance" title="Appearance"></button>
+    <button class="icon-btn" id="btn-help" data-icon="help" aria-label="Help" title="Help — keyboard, mouse and touch"></button>
   </div>
 </header>
 
-<main id="desktop"></main>
+<main id="desktop">
+  <div id="empty-state">
+    <div class="es-card">
+      <span class="es-mark" data-icon="chevron" data-icon-size="26"></span>
+      <h1 class="es-title">AgentDeck</h1>
+      <p class="es-sub" id="es-sub">Persistent terminals for your agents — they keep running after you close the tab.</p>
+      <div class="es-actions">
+        <button class="btn btn-primary btn-lg" data-new="claude" data-icon="agent"><span class="btn-label">New agent</span></button>
+        <button class="btn btn-lg" data-new="shell" data-icon="terminal"><span class="btn-label">New shell</span></button>
+      </div>
+      <p class="es-hint" id="es-hint"></p>
+    </div>
+  </div>
+  <div id="snap-hint" hidden aria-hidden="true"></div>
+</main>
 
 <footer id="taskbar">
-  <span class="dim" id="taskbar-label">AGENTS:</span>
-  <button class="btn" id="btn-new-folder" title="Create a folder — group agents in the taskbar (shared across devices)">[ + FOLDER ]</button>
-  <div id="session-list"></div>
+  <div id="session-list" aria-label="Running sessions"></div>
+  <div class="dock-right">
+    <button class="icon-btn sm" id="btn-new-folder" data-icon="folderPlus" aria-label="New group" title="New group — shared across devices"></button>
+    <span class="v-sep" aria-hidden="true"></span>
+    <span class="dock-status">
+      <span id="host"></span>
+      <span class="dot-sep">·</span>
+      <span><span id="session-count">0</span> live</span>
+      <span class="dot-sep">·</span>
+      <span id="clock"></span>
+    </span>
+  </div>
 </footer>
 
 <!-- xterm.js and the fit addon are served straight from node_modules; the app itself is

@@ -1,14 +1,15 @@
-// The taskbar: one chip per session, optionally grouped into folders. Chips carry the
-// activity dot, the hover preview and the menu for alias, colour and folder.
-import { $, esc, fmtAge, canHover, placeAbove } from './dom.js';
+// The dock: one chip per session, optionally grouped into folders. Chips carry the activity
+// dot, the hover preview and the menu for alias, colour, folder and kill.
+import { $, esc, fmtAge, canHover, placeAbove, prettyName } from './dom.js';
 import { api } from './api.js';
+import { icon } from './icons.js';
+import { askText, confirmAction } from './ui.js';
 import * as store from './store.js';
 import * as bus from './bus.js';
 import * as deck from './deck.js';
 
 const sessionList = $('session-list');
-const CHIP_COLORS = ['#39ff6e', '#ffb347', '#4db5ff', '#ff6ec7', '#ff4d4d', '#b388ff', '#fff27a', '#7dffa0'];
-const AGENT_PREFIX = /^agent-/;
+const CHIP_COLORS = ['#0a84ff', '#30d158', '#ffd60a', '#ff9f0a', '#ff453a', '#bf5af2', '#ff375f', '#64d2ff'];
 
 const refresh = () => bus.emit(bus.EVENTS.REFRESH);
 
@@ -60,8 +61,8 @@ function armPeek(chip, name) {
       peek.textContent = text.replace(/\s+$/, '') || '— empty —';
       peek.hidden = false;
       const r = chip.getBoundingClientRect();
-      peek.style.left = Math.max(6, Math.min(r.left, innerWidth - peek.offsetWidth - 6)) + 'px';
-      peek.style.bottom = (innerHeight - r.top + 8) + 'px';
+      peek.style.left = Math.max(8, Math.min(r.left, innerWidth - peek.offsetWidth - 8)) + 'px';
+      peek.style.bottom = (innerHeight - r.top + 10) + 'px';
     }, 350);
   });
   chip.addEventListener('mouseleave', hidePeek);
@@ -70,7 +71,14 @@ function armPeek(chip, name) {
 
 // ---------- Chips ----------
 async function killSession(name) {
-  if (!confirm(`Really KILL ${name}? The agent dies with it.`)) return;
+  const alias = store.metaOf(name).alias || prettyName(name);
+  const ok = await confirmAction({
+    title: `Kill ${alias}?`,
+    message: 'The session and everything running in it — including the agent — ends for good. This cannot be undone.',
+    confirmLabel: 'Kill session',
+    glyph: 'power',
+  });
+  if (!ok) return;
   await api.kill(name);
   store.forget(name);
   deck.closeWindow(name);
@@ -86,18 +94,26 @@ function makeChip(session) {
   chip.className = 'task-chip' + (open ? ' open' : '') +
     (meta.color ? ' tinted' : '') + (unread.has(session.name) ? ' unread' : '');
   chip.dataset.name = session.name;
+  chip.tabIndex = 0;
   if (meta.color) chip.style.setProperty('--chip', meta.color);
   chip.title = `${session.name}${meta.alias ? ` “${meta.alias}”` : ''} · up ${fmtAge(session.created)}` +
-    ` · process: ${session.cmd}` + (open ? '' : ' · click to open');
-  chip.innerHTML = `<span class="led ${isClaude ? 'claude' : (session.attached ? 'active' : '')}"></span>
-    <span class="chip-name">${esc(meta.alias || session.name)}</span><span class="dim">${esc(session.cmd)} · ${fmtAge(session.created)}</span>
-    <span class="chip-menu" title="Name / colour / folder">⋯</span>
-    <span class="chip-kill" title="Kill the session">✕</span>`;
+    ` · ${session.cmd}` + (open ? '' : ' · click to open');
+  chip.innerHTML = `<span class="led ${isClaude ? 'busy' : (session.attached ? 'active' : '')}"></span>
+    <span class="chip-text">
+      <span class="chip-name">${esc(meta.alias || prettyName(session.name))}</span>
+      <span class="chip-meta">${esc(session.cmd)} · ${fmtAge(session.created)}</span>
+    </span>
+    <button class="chip-btn chip-menu" title="Rename, colour, group, kill" aria-label="Session menu">${icon('sliders', 14)}</button>`;
 
   chip.addEventListener('click', e => {
-    if (e.target.classList.contains('chip-kill')) killSession(session.name);
-    else if (e.target.classList.contains('chip-menu')) openChipMenu(session.name, e.target);
+    if (e.target.closest('.chip-menu')) openChipMenu(session.name, e.target.closest('.chip-menu'));
     else deck.openWindow(session.name);
+  });
+  chip.addEventListener('keydown', e => {
+    // Only when the chip itself has the keyboard — Enter on the nested menu button already
+    // opens the menu, and must not open the window on top of it.
+    if (e.target !== chip) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); deck.openWindow(session.name); }
   });
 
   armPeek(chip, session.name);
@@ -106,13 +122,23 @@ function makeChip(session) {
 
 // Only re-render when something actually changed, otherwise hovering flickers.
 let signature = '';
+let pendingRender = null; // a render held back while the chip menu is open
 
 export function renderTaskbar(sessions) {
+  // A killed session must not keep its activity dot alive in the set forever. Pruning before
+  // the signature keeps it out of the comparison, so this does not cause a second render.
+  const live = new Set(sessions.map(s => s.name));
+  for (const name of unread) if (!live.has(name)) unread.delete(name);
+
   const sig = JSON.stringify([
     sessions.map(s => [s.name, s.cmd, s.attached, Math.floor((Date.now() - s.created) / 60000)]),
     store.getAgents(), store.getFolders(), deck.openNames(), [...unread],
   ]);
   if (sig === signature) return;
+  // Re-rendering pulls the chip the open menu is anchored to out from under it. The dock
+  // only ever changes by a minute of uptime here, so it can wait until the menu is gone.
+  if (!menu.hidden) { pendingRender = sessions; return; }
+  pendingRender = null;
   signature = sig;
   hidePeek();
   sessionList.innerHTML = '';
@@ -131,6 +157,11 @@ export function renderTaskbar(sessions) {
     }
   }
 
+  if (!sessions.length && !folders.length) {
+    sessionList.innerHTML = '<span class="dock-empty">No sessions yet — start one above.</span>';
+    return;
+  }
+
   for (const folder of folders) sessionList.appendChild(renderFolder(folder, grouped.get(folder.id) || []));
   loose.forEach(session => sessionList.appendChild(makeChip(session)));
 }
@@ -143,18 +174,25 @@ function renderFolder(folder, sessions) {
 
   const head = document.createElement('div');
   head.className = 'folder-head';
-  head.innerHTML = `<span class="folder-name" title="Rename">▣ ${esc(folder.name)}</span>
-    <span class="folder-menu" title="Colour">⋯</span>
-    <span class="folder-del" title="Delete the folder">✕</span>`;
-  head.querySelector('.folder-name').addEventListener('click', () => {
-    const name = prompt('Rename folder:', folder.name);
-    if (!name || !name.trim()) return;
+  head.innerHTML = `<span class="folder-ic">${icon('folder', 14)}</span>
+    <span class="folder-name" title="Rename">${esc(folder.name)}</span>
+    <button class="chip-btn folder-menu" title="Colour" aria-label="Group colour">${icon('sliders', 13)}</button>
+    <button class="chip-btn folder-del" title="Delete the group" aria-label="Delete group">${icon('close', 13)}</button>`;
+
+  head.querySelector('.folder-name').addEventListener('click', async () => {
+    const name = await askText({ title: 'Rename group', value: folder.name, placeholder: 'Group name' });
+    if (!name) return;
     store.renameFolder(folder, name);
     refresh();
   });
-  head.querySelector('.folder-menu').addEventListener('click', e => openFolderMenu(folder, e.target));
-  head.querySelector('.folder-del').addEventListener('click', () => {
-    if (!confirm(`Delete folder “${folder.name}”? The agents stay, they just become loose again.`)) return;
+  head.querySelector('.folder-menu').addEventListener('click', e => openFolderMenu(folder, e.currentTarget));
+  head.querySelector('.folder-del').addEventListener('click', async () => {
+    const ok = await confirmAction({
+      title: `Delete group “${folder.name}”?`,
+      message: 'The agents keep running — they just become loose chips again.',
+      confirmLabel: 'Delete group',
+    });
+    if (!ok) return;
     store.deleteFolder(folder);
     refresh();
   });
@@ -163,41 +201,53 @@ function renderFolder(folder, sessions) {
   const chips = document.createElement('div');
   chips.className = 'folder-chips';
   if (sessions.length) sessions.forEach(s => chips.appendChild(makeChip(s)));
-  else chips.innerHTML = '<span class="folder-empty dim">— empty —</span>';
+  else chips.innerHTML = '<span class="folder-empty">empty</span>';
   box.appendChild(chips);
 
   return box;
 }
 
-// ---------- Chip menu: alias, colour, folder ----------
+// ---------- Chip menu: alias, colour, folder, kill ----------
 const menu = document.createElement('div');
 menu.id = 'chip-menu';
+menu.className = 'popover';
 menu.hidden = true;
 document.body.appendChild(menu);
 
 let menuTarget = null; // agent name, or null while the folder menu is showing
 
-const closeMenu = () => { menu.hidden = true; menuTarget = null; };
+function closeMenu() {
+  menu.hidden = true;
+  menuTarget = null;
+  if (pendingRender) renderTaskbar(pendingRender); // catch up on what was held back
+}
 
 const swatches = selected => CHIP_COLORS
-  .map(c => `<span class="cm-color${selected === c ? ' sel' : ''}" data-c="${c}" style="background:${c}"></span>`)
-  .join('') + `<span class="cm-color cm-none${selected ? '' : ' sel'}" data-c="" title="Default colour">✕</span>`;
+  .map(c => `<button class="cm-color${selected === c ? ' sel' : ''}" data-c="${c}" style="background:${c}" aria-label="Colour"></button>`)
+  .join('') + `<button class="cm-color cm-none${selected ? '' : ' sel'}" data-c="" title="Default colour" aria-label="Default colour">${icon('close', 12)}</button>`;
 
 function openChipMenu(name, anchor) {
   menuTarget = name;
   menu.onclick = null; // drop a folder-menu handler that may still be attached
   const meta = store.metaOf(name);
   menu.innerHTML = `
-    <div class="cm-sec">AGENT ${esc(name.replace(AGENT_PREFIX, '#'))}</div>
-    <div class="cm-folder cm-rename">✎ ${meta.alias ? esc(meta.alias) + ' — rename' : 'Give it a name'} …</div>
-    <div class="cm-sec">COLOUR</div>
+    <div class="pop-section">${esc(prettyName(name))}</div>
+    <button class="pop-item cm-rename"><span class="pop-ic">${icon('pencil', 16)}</span>
+      <span class="pop-label">${meta.alias ? 'Rename' : 'Give it a name'}…</span></button>
+    <div class="pop-sep"></div>
+    <div class="pop-section">Colour</div>
     <div class="cm-colors">${swatches(meta.color)}</div>
-    <div class="cm-sec">FOLDER</div>
+    <div class="pop-sep"></div>
+    <div class="pop-section">Group</div>
     <div class="cm-folders">
-      <div class="cm-folder${meta.folder ? '' : ' sel'}" data-f="">— no folder —</div>
-      ${store.getFolders().map(f => `<div class="cm-folder${meta.folder === f.id ? ' sel' : ''}" data-f="${f.id}">▣ ${esc(f.name)}</div>`).join('')}
-      <div class="cm-folder cm-new">+ new folder …</div>
-    </div>`;
+      <button class="pop-item cm-folder${meta.folder ? '' : ' sel'}" data-f=""><span class="pop-ic"></span><span class="pop-label">No group</span></button>
+      ${store.getFolders().map(f => `<button class="pop-item cm-folder${meta.folder === f.id ? ' sel' : ''}" data-f="${f.id}">
+        <span class="pop-ic">${icon('folder', 16)}</span><span class="pop-label">${esc(f.name)}</span></button>`).join('')}
+      <button class="pop-item cm-new"><span class="pop-ic">${icon('plus', 16)}</span><span class="pop-label">New group…</span></button>
+    </div>
+    <div class="pop-sep"></div>
+    <button class="pop-item danger cm-kill"><span class="pop-ic">${icon('power', 16)}</span>
+      <span class="pop-label">Kill session</span></button>`;
   menu.hidden = false;
   placeAbove(menu, anchor);
 }
@@ -208,7 +258,7 @@ function openFolderMenu(folder, anchor) {
   if (!live) return;
   menuTarget = null;
   menu.innerHTML = `
-    <div class="cm-sec">FOLDER “${esc(live.name)}”</div>
+    <div class="pop-section">${esc(live.name)}</div>
     <div class="cm-colors">${swatches(live.color)}</div>`;
   menu.onclick = e => {
     const swatch = e.target.closest('.cm-color');
@@ -222,18 +272,26 @@ function openFolderMenu(folder, anchor) {
   placeAbove(menu, anchor);
 }
 
-menu.addEventListener('click', e => {
+menu.addEventListener('click', async e => {
   const name = menuTarget;
   if (!name) return;
   const meta = store.metaOf(name);
 
   if (e.target.closest('.cm-rename')) {
-    const alias = prompt(`Display name for ${name} (empty = reset):`, meta.alias || '');
+    closeMenu();
+    const alias = await askText({
+      title: 'Name this agent',
+      message: `Shown on the chip and in the window title instead of ${name}.`,
+      value: meta.alias || '',
+      placeholder: prettyName(name),
+      allowEmpty: true,
+      maxLength: 40,
+    });
     if (alias !== null) {
-      if (alias.trim()) meta.alias = alias.trim().slice(0, 40); else delete meta.alias;
+      if (alias) meta.alias = alias.slice(0, 40); else delete meta.alias;
       store.push();
     }
-    closeMenu(); refresh(); return;
+    refresh(); return;
   }
 
   const swatch = e.target.closest('.cm-color');
@@ -243,10 +301,13 @@ menu.addEventListener('click', e => {
     closeMenu(); refresh(); return;
   }
 
+  if (e.target.closest('.cm-kill')) { closeMenu(); killSession(name); return; }
+
   if (e.target.closest('.cm-new')) {
-    const name2 = prompt('Name of the new folder:');
-    if (name2 && name2.trim()) { meta.folder = store.createFolder(name2).id; store.push(); }
-    closeMenu(); refresh(); return;
+    closeMenu();
+    const folderName = await askText({ title: 'New group', placeholder: 'e.g. Homelab', confirmLabel: 'Create' });
+    if (folderName) { meta.folder = store.createFolder(folderName).id; store.push(); }
+    refresh(); return;
   }
 
   const folder = e.target.closest('.cm-folder');
@@ -258,13 +319,13 @@ menu.addEventListener('click', e => {
 });
 
 addEventListener('mousedown', e => {
-  if (!menu.hidden && !menu.contains(e.target) && !e.target.classList.contains('chip-menu')) closeMenu();
+  if (!menu.hidden && !menu.contains(e.target) && !e.target.closest('.chip-menu, .folder-menu')) closeMenu();
 });
-addEventListener('keydown', e => { if (!menu.hidden && e.key === 'Escape') closeMenu(); });
+addEventListener('keydown', e => { if (!menu.hidden && e.key === 'Escape') { e.stopPropagation(); closeMenu(); } }, true);
 
-$('btn-new-folder').addEventListener('click', () => {
-  const name = prompt('Name of the new folder:');
-  if (!name || !name.trim()) return;
+$('btn-new-folder').addEventListener('click', async () => {
+  const name = await askText({ title: 'New group', placeholder: 'e.g. Homelab', confirmLabel: 'Create' });
+  if (!name) return;
   store.createFolder(name);
   refresh();
 });

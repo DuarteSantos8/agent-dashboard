@@ -36,7 +36,7 @@ export function push() {
       if (seq === pushSeq) dirty = false; // no newer edit in the meantime
     } catch {
       if (seq !== pushSeq) return; // a newer edit owns the sync now
-      flash('✗ Could not sync colours/folders — retrying', 'err');
+      flash('Could not sync names and colours — retrying', 'err');
       timer = setTimeout(attempt, 5000);
     }
   }, 400);

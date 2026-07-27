@@ -24,22 +24,28 @@ export async function writeClipboard(text) {
     }
   } catch { /* insecure context or denied → fall through */ }
 
+  // execCommand only copies from a focused, selected field, so this borrows the focus for a
+  // moment — and hands it straight back, or every drag-copy over plain http would knock the
+  // keyboard out of the terminal.
+  const previous = document.activeElement;
   const ta = document.createElement('textarea');
   ta.value = text;
-  ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+  ta.setAttribute('aria-hidden', 'true');
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
   document.body.appendChild(ta);
   ta.focus();
   ta.select();
   let ok = false;
   try { ok = document.execCommand('copy'); } catch { ok = false; }
   ta.remove();
+  previous?.focus?.({ preventScroll: true });
   return ok;
 }
 
 export async function copySelection(view) {
   if (!view || !view.hasSelection()) return false;
   const ok = await writeClipboard(view.getSelection());
-  flash(ok ? '⧉ Selection copied' : '✗ Copying blocked (plain http?) — use Ctrl+Shift+C', ok ? 'ok' : 'err');
+  flash(ok ? 'Selection copied' : 'Copying blocked (plain http?) — use Ctrl+Shift+C', ok ? 'ok' : 'err');
   return ok;
 }
 
@@ -47,7 +53,7 @@ export async function copySelection(view) {
 // onNeedDialog is the touch escape hatch: no clipboard read there, so a dialog takes over.
 export async function smartPaste(view, { onNeedDialog } = {}) {
   if (!view) return;
-  if (!view.isConnected()) { flash('✗ Disconnected — hit [ RECONNECT ] first', 'err'); return; }
+  if (!view.isConnected()) { flash('Disconnected — reconnect the window first', 'err'); return; }
   view.focus();
 
   try {
@@ -75,5 +81,5 @@ export async function smartPaste(view, { onNeedDialog } = {}) {
   } catch { /* insecure context or permission denied */ }
 
   if (isTouch() && onNeedDialog) { onNeedDialog(); return; }
-  flash('✗ Clipboard blocked — use Ctrl+Shift+V', 'err');
+  flash('Clipboard blocked — use Ctrl+Shift+V', 'err');
 }
